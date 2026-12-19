@@ -713,7 +713,7 @@ export default function IntelligentAgentPanel() {
                 Inspected Files
               </h4>
 
-              <ul className="max-h-64 space-y-1 overflow-y-auto rounded bg-slate-50 p-3 font-mono text-xs dark:bg-slate-800">
+              <ul className="max-h-64 space-y-1 overflow-y-auto rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-200">
                 {result.inspectedFiles.map(
                   (file: string, index: number) => (
                     <li key={index}>{file}</li>
