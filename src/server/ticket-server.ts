@@ -270,5 +270,5 @@ server.registerTool(
 );
 
 // Start MCP server using standard input/output
-console.log("Development Ticket MCP Server starting...");
+console.error("Development Ticket MCP Server starting...");
 serveStdio(() => server);
