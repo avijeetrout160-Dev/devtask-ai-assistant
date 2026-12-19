@@ -760,9 +760,21 @@ async function runValidationJob(sessionId: string, jobId: string): Promise<void>
 
   try {
     const report = await runValidationSuite((result) => {
-      console.log(
-        `[Validation] ${result.name}: ${result.status} (${result.durationMs}ms)`,
-      );
+      if (result.status === "passed") {
+        console.log(
+          `[Validation] ${result.name}: passed (${result.durationMs}ms)`,
+        );
+      } else {
+        console.error(
+          `[Validation] ${result.name}: ${result.status}`,
+          JSON.stringify({
+            exitCode: result.exitCode,
+            error: result.error ?? null,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }),
+        );
+      }
       progress = Math.min(95, progress + 17);
       void demoSessionStore.update(sessionId, (session) => {
         const job = session.validationJobs[jobId];

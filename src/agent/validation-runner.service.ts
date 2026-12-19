@@ -46,7 +46,7 @@ export interface ValidationReport {
   };
 }
 
-interface ValidationCheck {
+export interface ValidationCheck {
   id: string;
   name: string;
   command: string;
@@ -160,7 +160,7 @@ function appendOutput(
   };
 }
 
-function executeCheck(
+export function executeCheck(
   check: ValidationCheck,
   jobId?: string,
 ): Promise<ValidationResult> {
@@ -216,7 +216,8 @@ function executeCheck(
     };
 
     const command =
-      process.platform === "win32"
+      process.platform === "win32" &&
+      !path.isAbsolute(check.command)
         ? `${check.command}.cmd`
         : check.command;
 
@@ -225,7 +226,7 @@ function executeCheck(
     try {
       child = spawn(command, check.args, {
         cwd: check.cwd,
-        shell: process.platform === "win32",
+        shell: false,
         windowsHide: true,
         env: {
           ...process.env,
@@ -287,10 +288,17 @@ function executeCheck(
     });
 
     child.on("error", (error: Error) => {
-      finish(null, error.message);
+      finish(null, `Process startup error: ${error.message}`);
     });
 
     child.on("close", (code: number | null) => {
+      if (!timedOut && code !== null && code !== 0) {
+        finish(
+          code,
+          `Process exited with non-zero exit code ${code}.`,
+        );
+        return;
+      }
       finish(
         code,
         timedOut
