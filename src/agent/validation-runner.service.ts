@@ -432,7 +432,11 @@ export function executeCheck(
         env: {
           ...process.env,
           ...(check.stage === "build"
-            ? { NODE_ENV: "production" }
+            ? {
+                NODE_ENV: "production",
+                NODE_OPTIONS: "--max-old-space-size=512",
+                NEXT_DISABLE_SOURCEMAPS: "1",
+              }
             : {}),
           CI: "1",
         },
@@ -555,6 +559,10 @@ export async function runValidationSuite(
   const sessionChecks = buildSessionValidationChecks(sessionWorkspaceRoot);
   const startedAt = new Date();
   const startTime = Date.now();
+  const memoryBefore = process.memoryUsage();
+  console.log(
+    `[Validation] memoryBefore rss=${memoryBefore.rss} heapUsed=${memoryBefore.heapUsed} external=${memoryBefore.external}`,
+  );
 
   const results: ValidationResult[] = [];
 
@@ -573,10 +581,11 @@ export async function runValidationSuite(
     (check) => check.stage === "fast",
   );
 
-  // Run the fast checks concurrently.
-  await Promise.all(
-    fastChecks.map((check) => executeAndRecord(check)),
-  );
+  // Run checks sequentially to avoid concurrent npm, TypeScript and frontend
+  // processes exhausting the free-tier Render memory limit.
+  for (const check of fastChecks) {
+    await executeAndRecord(check);
+  }
 
   const fastChecksPassed = fastChecks.every((check) =>
     results.some(
@@ -661,6 +670,10 @@ export async function runValidationSuite(
   };
 
   const completedAt = new Date();
+  const memoryAfter = process.memoryUsage();
+  console.log(
+    `[Validation] memoryAfter rss=${memoryAfter.rss} heapUsed=${memoryAfter.heapUsed} external=${memoryAfter.external}`,
+  );
 
   return {
     success:

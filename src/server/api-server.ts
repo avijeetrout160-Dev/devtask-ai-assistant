@@ -710,6 +710,23 @@ app.post("/api/code/reject", async (req, res) => {
 app.post("/api/validation/run", async (req, res) => {
   const sessionId = getSessionId(req);
   const state = await demoSessionStore.get(sessionId);
+  await demoSessionStore.update(sessionId, (session) => {
+    const now = Date.now();
+    let changed = false;
+    for (const job of Object.values(session.validationJobs)) {
+      if (
+        (job.status === "queued" || job.status === "running") &&
+        now - new Date(job.createdAt).getTime() >= 15 * 60 * 1000
+      ) {
+        job.status = "failed";
+        job.completedAt = new Date().toISOString();
+        job.error = "Validation job expired before completion.";
+        job.recoveryStatus = "interrupted";
+        changed = true;
+      }
+    }
+    if (changed) session.isValidationRunning = false;
+  });
   const existingRunning = Object.values(state?.validationJobs ?? {})
     .find((job) => job.status === "queued" || job.status === "running");
   if (existingRunning) {

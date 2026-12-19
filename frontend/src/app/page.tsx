@@ -591,16 +591,41 @@ export default function Home() {
       });
       const data = await response.json();
 
-      if (!data.report) {
-        throw new Error(data.error || "The validation report was not returned.");
+      if (!response.ok || !data.jobId) {
+        throw new Error(data.error || "Validation job could not be started.");
       }
 
-      setValidationReport(data.report as ValidationReport);
-      setValidationMessage(
-        data.report.success
-          ? "All validation checks passed successfully."
-          : "Validation finished. Review the failed and skipped checks below."
-      );
+      const jobId = data.jobId as string;
+      const startedAt = Date.now();
+      while (Date.now() - startedAt < 15 * 60 * 1000) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const statusResponse = await apiFetch(`/api/validation/jobs/${jobId}`);
+        const statusData = await statusResponse.json();
+        if (!statusResponse.ok || !statusData.job) {
+          throw new Error(statusData.error || "Unable to retrieve validation status.");
+        }
+        const job = statusData.job as {
+          status: "queued" | "running" | "passed" | "failed" | "cancelled";
+          report?: ValidationReport;
+          error?: string | null;
+        };
+        if (job.status === "passed" || job.status === "failed") {
+          if (!job.report) {
+            throw new Error(job.error || "The validation report was not returned.");
+          }
+          setValidationReport(job.report);
+          setValidationMessage(
+            job.report.success
+              ? "All validation checks passed successfully."
+              : "Validation finished. Review the failed and skipped checks below."
+          );
+          return;
+        }
+        if (job.status === "cancelled") {
+          throw new Error(job.error || "Validation was cancelled.");
+        }
+      }
+      throw new Error("Validation timed out while waiting for the job.");
     } catch (err) {
       setValidationError(
         err instanceof Error ? err.message : "Unable to run validation."
