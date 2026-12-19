@@ -75,6 +75,7 @@ function extractFailureContext(report: ValidationReport): string {
 
 export async function analyseValidationFailures(
   report: ValidationReport,
+  workspaceRoot?: string,
 ): Promise<SelfCorrectionResult> {
   if (!report || !Array.isArray(report.results)) {
     throw new Error("A valid validation report is required.");
@@ -126,6 +127,7 @@ No project files may be modified during this operation.
 
   const proposal = await generateCodeChangeProposal(
     correctionRequest,
+    workspaceRoot,
   );
 
   return {

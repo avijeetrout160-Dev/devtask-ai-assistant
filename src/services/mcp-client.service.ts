@@ -1,5 +1,5 @@
 
-import { Client } from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const MCP_CONNECTION_TIMEOUT_MS = 15000;
@@ -11,14 +11,17 @@ export async function connectToTicketServer(): Promise<Client> {
     version: "1.0.0",
   });
 
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [
-      "node_modules/tsx/dist/cli.mjs",
-      "src/server/ticket-server.ts",
-    ],
-    cwd: process.cwd(),
-  });
+  const remoteUrl = process.env.TICKET_MCP_URL?.trim();
+  const transport = remoteUrl
+    ? new StreamableHTTPClientTransport(new URL(remoteUrl))
+    : new StdioClientTransport({
+        command: process.execPath,
+        args: [
+          "node_modules/tsx/dist/cli.mjs",
+          "src/server/ticket-server.ts",
+        ],
+        cwd: process.cwd(),
+      });
 
   let timeout: ReturnType<typeof setTimeout> | undefined;
 

@@ -1,5 +1,5 @@
 
-import { Client } from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const MCP_CONNECTION_TIMEOUT_MS = 15000;
@@ -10,20 +10,27 @@ const MCP_CONNECTION_TIMEOUT_MS = 15000;
  * The workspace server independently enforces access restrictions
  * to the DevTask AI project root.
  */
-export async function connectToWorkspaceServer(): Promise<Client> {
+export async function connectToWorkspaceServer(workspaceRoot?: string): Promise<Client> {
   const client = new Client({
     name: "devtask-workspace-client",
     version: "1.0.0",
   });
 
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [
-      "node_modules/tsx/dist/cli.mjs",
-      "src/server/workspace-server.ts",
-    ],
-    cwd: process.cwd(),
-  });
+  const remoteUrl = process.env.WORKSPACE_MCP_URL?.trim();
+  const transport = remoteUrl
+    ? new StreamableHTTPClientTransport(new URL(remoteUrl))
+    : new StdioClientTransport({
+        command: process.execPath,
+        args: [
+          "node_modules/tsx/dist/cli.mjs",
+          "src/server/workspace-server.ts",
+        ],
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          ...(workspaceRoot ? { DEMO_WORKSPACE_ROOT: workspaceRoot } : {}),
+        },
+      });
 
   let timeout: ReturnType<typeof setTimeout> | undefined;
 

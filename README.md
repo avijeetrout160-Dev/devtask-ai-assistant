@@ -29,6 +29,18 @@ npm run test:api
 
 The API integration tests require the Express server at `http://localhost:4000`.
 
+## Persistent demo storage
+
+The backend uses durable file-backed session storage. Configure `DEMO_STORAGE_ROOT` to a mounted persistent volume on a persistent Node host. The default local path is the operating-system temporary directory and is suitable only for development.
+
+- Anonymous browser sessions receive an isolated session ID and workspace directory.
+- Sessions expire after `DEMO_SESSION_TTL_MS` and are cleaned periodically.
+- Plans, activities, proposals, approval state, validation reports and backup metadata are stored per session.
+- Atomic temp-file replacement and session locks reduce concurrent-write corruption.
+- Restart recovery depends on the backing volume surviving the process restart.
+- Vercel serverless temporary storage is not durable. Use a persistent Node host with a mounted volume for the interview demo.
+- Storage limits and cleanup policy: 24-hour default TTL, 60-second cleanup interval, and host-filesystem capacity.
+
 ## Kombee AI PR Reviewer
 
 The reviewer:

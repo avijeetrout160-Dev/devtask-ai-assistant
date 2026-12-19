@@ -154,7 +154,8 @@ For non-ticket decisions, omit ticketId.
 }
 
 export async function orchestrateDeveloperRequest(
-  developerRequest: string
+  developerRequest: string,
+  workspaceRoot?: string,
 ): Promise<OrchestrationResult> {
   const request = developerRequest.trim();
 
@@ -278,7 +279,8 @@ export async function orchestrateDeveloperRequest(
 
   // Workspace inspection workflow
   if (decision.intent === "workspace") {
-    const inspection = await inspectWorkspace();
+    if (!workspaceRoot) throw new Error("A session workspace is required.");
+    const inspection = await inspectWorkspace(workspaceRoot);
 
     return {
       request,
@@ -289,7 +291,8 @@ export async function orchestrateDeveloperRequest(
   }
 
   // Code proposal workflow
-  const proposal = await generateCodeChangeProposal(request);
+  if (!workspaceRoot) throw new Error("A session workspace is required.");
+  const proposal = await generateCodeChangeProposal(request, workspaceRoot);
 
   return {
     request,

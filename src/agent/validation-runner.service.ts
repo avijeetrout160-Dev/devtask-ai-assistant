@@ -1,5 +1,6 @@
 
 import { spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,6 +58,17 @@ interface ValidationCheck {
 
 type ValidationCallback = (result: ValidationResult) => void;
 
+export type ValidationCancellation = () => void;
+const activeValidationProcesses = new Map<string, ValidationCancellation>();
+
+export function cancelValidationProcess(jobId: string): boolean {
+  const cancellation = activeValidationProcesses.get(jobId);
+  if (!cancellation) return false;
+  cancellation();
+  activeValidationProcesses.delete(jobId);
+  return true;
+}
+
 const VALIDATION_CHECKS: ValidationCheck[] = [
   {
     id: "backend-typecheck",
@@ -105,6 +117,17 @@ const VALIDATION_CHECKS: ValidationCheck[] = [
   },
 ];
 
+export function buildSessionValidationChecks(sessionWorkspaceRoot: string): ValidationCheck[] {
+  const frontendRoot = path.join(sessionWorkspaceRoot, "frontend");
+  return VALIDATION_CHECKS.map((check) => ({
+    ...check,
+    cwd:
+      check.stage === "fast" && check.id === "backend-typecheck"
+        ? sessionWorkspaceRoot
+        : frontendRoot,
+  }));
+}
+
 function getDisplayCommand(check: ValidationCheck): string {
   return `${check.command} ${check.args.join(" ")}`;
 }
@@ -139,6 +162,7 @@ function appendOutput(
 
 function executeCheck(
   check: ValidationCheck,
+  jobId?: string,
 ): Promise<ValidationResult> {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -196,7 +220,7 @@ function executeCheck(
         ? `${check.command}.cmd`
         : check.command;
 
-    let child;
+    let child: ChildProcess;
 
     try {
       child = spawn(command, check.args, {
@@ -212,6 +236,17 @@ function executeCheck(
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
+      if (jobId) {
+        activeValidationProcesses.set(jobId, () => {
+          child.kill();
+          setTimeout(() => {
+            if (!settled) {
+              timedOut = true;
+              finish(null, "Validation job cancelled.");
+            }
+          }, 100).unref();
+        });
+      }
     } catch (error) {
       finish(
         null,
@@ -301,7 +336,13 @@ function notifyCheckComplete(
 
 export async function runValidationSuite(
   onCheckComplete?: ValidationCallback,
+  sessionWorkspaceRoot?: string,
+  jobId?: string,
 ): Promise<ValidationReport> {
+  if (!sessionWorkspaceRoot) {
+    throw new Error("A session workspace is required for validation.");
+  }
+  const sessionChecks = buildSessionValidationChecks(sessionWorkspaceRoot);
   const startedAt = new Date();
   const startTime = Date.now();
 
@@ -310,7 +351,7 @@ export async function runValidationSuite(
   const executeAndRecord = async (
     check: ValidationCheck,
   ): Promise<ValidationResult> => {
-    const result = await executeCheck(check);
+    const result = await executeCheck(check, jobId);
 
     results.push(result);
     notifyCheckComplete(onCheckComplete, result);
@@ -318,7 +359,7 @@ export async function runValidationSuite(
     return result;
   };
 
-  const fastChecks = VALIDATION_CHECKS.filter(
+  const fastChecks = sessionChecks.filter(
     (check) => check.stage === "fast",
   );
 
@@ -335,11 +376,11 @@ export async function runValidationSuite(
     ),
   );
 
-  const buildCheck = VALIDATION_CHECKS.find(
+  const buildCheck = sessionChecks.find(
     (check) => check.stage === "build",
   );
 
-  const e2eCheck = VALIDATION_CHECKS.find(
+  const e2eCheck = sessionChecks.find(
     (check) => check.stage === "e2e",
   );
 

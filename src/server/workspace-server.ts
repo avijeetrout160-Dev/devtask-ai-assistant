@@ -13,7 +13,9 @@ import { fileURLToPath } from "node:url";
 
 // Permanently restrict the server to the DevTask AI project root.
 const currentFile = fileURLToPath(import.meta.url);
-const projectRoot = path.resolve(path.dirname(currentFile), "../..");
+const projectRoot = process.env.DEMO_WORKSPACE_ROOT
+  ? path.resolve(process.env.DEMO_WORKSPACE_ROOT)
+  : path.resolve(path.dirname(currentFile), "../..");
 
 const server = new McpServer({
   name: "devtask-workspace-server",

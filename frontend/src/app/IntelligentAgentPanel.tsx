@@ -1,8 +1,7 @@
 "use client";
 
 import React, { FormEvent, useState } from "react";
-
-const API = "http://localhost:4000";
+import { apiFetch } from "../lib/api";
 
 type Intent =
   | "ticket"
@@ -229,7 +228,7 @@ export default function IntelligentAgentPanel() {
     setLoading(true);
 
     try {
-      const response = await fetch(`${API}/api/agent/execute`, {
+      const response = await apiFetch("/api/agent/execute", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -268,8 +267,8 @@ export default function IntelligentAgentPanel() {
     setStatus("");
 
     try {
-      const response = await fetch(
-        `${API}${approve ? "/api/approve" : "/api/reject"}`,
+      const response = await apiFetch(
+        approve ? "/api/approve" : "/api/reject",
         {
           method: "POST",
           headers: {
@@ -325,8 +324,8 @@ export default function IntelligentAgentPanel() {
     setStatus("");
 
     try {
-      const response = await fetch(
-        `${API}${approve ? "/api/code/apply" : "/api/code/reject"}`,
+      const response = await apiFetch(
+        approve ? "/api/code/apply" : "/api/code/reject",
         {
           method: "POST",
           headers: {

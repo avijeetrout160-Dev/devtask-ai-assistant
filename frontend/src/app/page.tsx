@@ -2,8 +2,7 @@
 
 import { useEffect, useState } from "react";
 import IntelligentAgentPanel from "./IntelligentAgentPanel";
-
-const API_URL = "http://localhost:4000";
+import { apiFetch, API_URL } from "../lib/api";
 
 interface ProposedSubtask {
   title: string;
@@ -170,9 +169,7 @@ export default function Home() {
 
   async function fetchActivities(id: string) {
     try {
-      const response = await fetch(
-        `${API_URL}/api/activity/${id}`
-      );
+      const response = await apiFetch(`/api/activity/${id}`);
 
       if (!response.ok) return;
 
@@ -204,7 +201,7 @@ export default function Home() {
     setMessage("");
 
     try {
-      const response = await fetch(`${API_URL}/api/plan`, {
+      const response = await apiFetch("/api/plan", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -251,8 +248,8 @@ export default function Home() {
     setResult([]);
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/approve`,
+      const response = await apiFetch(
+        "/api/approve",
         {
           method: "POST",
           headers: {
@@ -317,8 +314,8 @@ export default function Home() {
     setMessage("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/reject`,
+      const response = await apiFetch(
+        "/api/reject",
         {
           method: "POST",
           headers: {
@@ -357,8 +354,8 @@ export default function Home() {
     setInspectionError("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/workspace/inspect`,
+      const response = await apiFetch(
+        "/api/workspace/inspect",
         {
           method: "POST",
           headers: {
@@ -407,8 +404,8 @@ export default function Home() {
     setPreviewMode("proposed");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/code/propose`,
+      const response = await apiFetch(
+        "/api/code/propose",
         {
           method: "POST",
           headers: {
@@ -479,8 +476,8 @@ export default function Home() {
     setProposalMessage("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/code/apply`,
+      const response = await apiFetch(
+        "/api/code/apply",
         {
           method: "POST",
           headers: {
@@ -531,8 +528,8 @@ export default function Home() {
     setProposalMessage("");
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/code/reject`,
+      const response = await apiFetch(
+        "/api/code/reject",
         {
           method: "POST",
           headers: {
@@ -589,7 +586,7 @@ export default function Home() {
     setValidationApplicationResult(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/validation/run`, {
+      const response = await apiFetch("/api/validation/run", {
         method: "POST",
       });
       const data = await response.json();
@@ -630,7 +627,7 @@ export default function Home() {
     setValidationApplicationResult(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/validation/analyse`, {
+      const response = await apiFetch("/api/validation/analyse", {
         method: "POST",
       });
       const data = await response.json();
@@ -668,7 +665,7 @@ export default function Home() {
     setValidationProposalError("");
 
     try {
-      const response = await fetch(`${API_URL}/api/code/apply`, {
+      const response = await apiFetch("/api/code/apply", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -707,7 +704,7 @@ export default function Home() {
     setValidationProposalError("");
 
     try {
-      const response = await fetch(`${API_URL}/api/code/reject`, {
+      const response = await apiFetch("/api/code/reject", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ proposalId: validationProposal.proposalId }),
@@ -833,7 +830,7 @@ export default function Home() {
             </p>
 
             <p className="mt-1 text-xs text-slate-400">
-              ● Backend API: localhost:4000
+              ● Backend API: {API_URL || "configured backend"}
             </p>
 
             <p className="mt-1 text-xs text-slate-400">

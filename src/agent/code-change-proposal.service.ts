@@ -552,6 +552,7 @@ function buildSourceContext(
 
 export async function generateCodeChangeProposal(
   developerRequest: string,
+  workspaceRoot?: string,
 ): Promise<CodeChangeProposal> {
   const request = developerRequest.trim();
 
@@ -563,8 +564,12 @@ export async function generateCodeChangeProposal(
     throw new Error("The development request is too long.");
   }
 
+  if (!workspaceRoot) {
+    throw new Error("A session workspace is required.");
+  }
+
   const operationStart = Date.now();
-  const client = await connectToWorkspaceServer();
+  const client = await connectToWorkspaceServer(workspaceRoot);
 
   try {
     console.log("[CodeProposal] Workspace inspection started.");

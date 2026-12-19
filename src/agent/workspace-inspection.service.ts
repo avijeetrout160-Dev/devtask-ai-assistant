@@ -321,8 +321,11 @@ function buildSourceContext(files: WorkspaceFile[]): string {
   return sections.join("\n\n--------------------\n\n");
 }
 
-export async function inspectWorkspace(): Promise<WorkspaceInspectionResult> {
-  const client = await connectToWorkspaceServer();
+export async function inspectWorkspace(workspaceRoot?: string): Promise<WorkspaceInspectionResult> {
+  if (!workspaceRoot) {
+    throw new Error("A session workspace is required.");
+  }
+  const client = await connectToWorkspaceServer(workspaceRoot);
 
   try {
     console.log("[WorkspaceInspection] Recursive discovery started.");

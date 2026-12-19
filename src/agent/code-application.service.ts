@@ -19,8 +19,12 @@ import type {
 } from "./code-change-proposal.service.js";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = path.resolve(currentDirectory, "../..");
-const BACKUP_ROOT = path.join(os.tmpdir(), "devtask-ai-backups");
+const DEFAULT_PROJECT_ROOT = process.env.DEMO_WORKSPACE_ROOT
+  ? path.resolve(process.env.DEMO_WORKSPACE_ROOT)
+  : path.resolve(currentDirectory, "../..");
+const BACKUP_ROOT = process.env.DEMO_BACKUP_ROOT
+  ? path.resolve(process.env.DEMO_BACKUP_ROOT)
+  : path.join(os.tmpdir(), "devtask-ai-backups");
 
 const MAX_FILES = 5;
 const MAX_FILE_SIZE = 200_000;
@@ -59,12 +63,18 @@ interface ValidatedFile {
   originalMode: number;
 }
 
-interface AppliedProposalRecord {
+export interface AppliedProposalRecord {
   backupDirectory: string;
   files: Array<{
     change: ProposedFileChange;
     originalMode: number;
   }>;
+}
+
+export function getAppliedProposalRecord(
+  proposalId: string,
+): AppliedProposalRecord | null {
+  return appliedProposalRegistry.get(proposalId) ?? null;
 }
 
 // In-memory records make rollback available while this backend process is running.
@@ -137,8 +147,9 @@ function isNotFoundError(error: unknown): boolean {
 async function verifyExistingParent(
   parentPath: string,
   filePath: string,
+  projectRoot: string,
 ): Promise<void> {
-  const root = await realpath(PROJECT_ROOT);
+  const root = await realpath(projectRoot);
   const relativeParent = path.relative(root, parentPath);
 
   if (
@@ -180,11 +191,12 @@ async function verifyExistingParent(
 
 async function validateTargetFile(
   change: ProposedFileChange,
+  projectRoot: string,
 ): Promise<ValidatedFile> {
   const segments = validateRelativePath(change.filePath);
 
-  const absolutePath = path.resolve(PROJECT_ROOT, ...segments);
-  const relativeTarget = path.relative(PROJECT_ROOT, absolutePath);
+  const absolutePath = path.resolve(projectRoot, ...segments);
+  const relativeTarget = path.relative(projectRoot, absolutePath);
 
   if (
     relativeTarget.startsWith("..") ||
@@ -195,7 +207,7 @@ async function validateTargetFile(
 
   const parentPath = path.dirname(absolutePath);
 
-  await verifyExistingParent(parentPath, change.filePath);
+  await verifyExistingParent(parentPath, change.filePath, projectRoot);
 
   if (
     !change.proposedContent ||
@@ -224,7 +236,7 @@ async function validateTargetFile(
     }
 
     const resolvedTarget = await realpath(absolutePath);
-    const resolvedRoot = await realpath(PROJECT_ROOT);
+    const resolvedRoot = await realpath(projectRoot);
 
     if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
       throw new Error(`File escaped the project root: ${change.filePath}`);
@@ -307,10 +319,12 @@ async function atomicWrite(
 
 async function createNewFile(
   file: ValidatedFile,
+  projectRoot: string,
 ): Promise<void> {
   await verifyExistingParent(
     file.parentPath,
     file.change.filePath,
+    projectRoot,
   );
 
   // Exclusive creation prevents overwriting an existing target.
@@ -323,10 +337,12 @@ async function createNewFile(
 
 async function revalidateBeforeApplication(
   file: ValidatedFile,
+  projectRoot: string,
 ): Promise<void> {
   await verifyExistingParent(
     file.parentPath,
     file.change.filePath,
+    projectRoot,
   );
 
   if (file.change.operation === "create") {
@@ -364,6 +380,7 @@ async function revalidateBeforeApplication(
 
 export async function applyApprovedCodeProposal(
   proposal: CodeChangeProposal,
+  projectRoot: string,
 ): Promise<CodeApplicationResult> {
   if (!proposal || !proposal.proposalId) {
     throw new Error("A valid code proposal is required.");
@@ -396,11 +413,12 @@ export async function applyApprovedCodeProposal(
     }
 
     seenPaths.add(change.filePath);
-    validatedFiles.push(await validateTargetFile(change));
+    validatedFiles.push(await validateTargetFile(change, projectRoot));
   }
 
+  const sessionBackupRoot = path.join(projectRoot, ".devtask-backups");
   const backupDirectory = path.join(
-    BACKUP_ROOT,
+    sessionBackupRoot,
     `${Date.now()}-${randomUUID()}`,
   );
 
@@ -430,12 +448,12 @@ export async function applyApprovedCodeProposal(
 
     // Recheck every target immediately before applying.
     for (const file of validatedFiles) {
-      await revalidateBeforeApplication(file);
+      await revalidateBeforeApplication(file, projectRoot);
     }
 
     for (const file of validatedFiles) {
       if (file.change.operation === "create") {
-        await createNewFile(file);
+        await createNewFile(file, projectRoot);
       } else {
         await atomicWrite(
           file.absolutePath,
@@ -537,12 +555,15 @@ export interface CodeRollbackResult {
  */
 export async function rollbackAppliedCodeProposal(
   proposalId: string,
+  persistedRecord?: AppliedProposalRecord,
+  projectRoot = DEFAULT_PROJECT_ROOT,
 ): Promise<CodeRollbackResult> {
   if (typeof proposalId !== "string" || !proposalId.trim()) {
     throw new Error("A valid proposal ID is required.");
   }
 
-  const record = appliedProposalRegistry.get(proposalId);
+  const record =
+    appliedProposalRegistry.get(proposalId) ?? persistedRecord ?? null;
 
   if (!record) {
     throw new Error(
@@ -564,8 +585,8 @@ export async function rollbackAppliedCodeProposal(
   // Validate every target and every required backup before changing any file.
   for (const file of record.files) {
     const segments = validateRelativePath(file.change.filePath);
-    const absolutePath = path.resolve(PROJECT_ROOT, ...segments);
-    const relativeTarget = path.relative(PROJECT_ROOT, absolutePath);
+    const absolutePath = path.resolve(projectRoot, ...segments);
+    const relativeTarget = path.relative(projectRoot, absolutePath);
 
     if (
       relativeTarget.startsWith("..") ||
@@ -577,7 +598,7 @@ export async function rollbackAppliedCodeProposal(
     }
 
     const parentPath = path.dirname(absolutePath);
-    await verifyExistingParent(parentPath, file.change.filePath);
+    await verifyExistingParent(parentPath, file.change.filePath, projectRoot);
 
     let stats;
     try {
@@ -604,7 +625,7 @@ export async function rollbackAppliedCodeProposal(
     }
 
     const resolvedTarget = await realpath(absolutePath);
-    const resolvedRoot = await realpath(PROJECT_ROOT);
+    const resolvedRoot = await realpath(projectRoot);
 
     if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
       throw new Error(
@@ -669,7 +690,7 @@ export async function rollbackAppliedCodeProposal(
 
   // Recheck each target immediately before its rollback operation.
   for (const file of rollbackTargets) {
-    await verifyExistingParent(file.parentPath, file.change.filePath);
+    await verifyExistingParent(file.parentPath, file.change.filePath, projectRoot);
 
     const stats = await lstat(file.absolutePath);
     if (stats.isSymbolicLink() || !stats.isFile()) {

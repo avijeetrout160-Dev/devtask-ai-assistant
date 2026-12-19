@@ -2,7 +2,12 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
+import helmet from "helmet";
+import { rateLimit } from "express-rate-limit";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import os from "node:os";
+import { FileDemoSessionStore } from "../storage/demo-session-store.js";
 
 import { orchestrateDeveloperRequest } from "../agent/agent-orchestrator.service.js";
 
@@ -25,6 +30,8 @@ import {
 import {
   applyApprovedCodeProposal,
   rollbackAppliedCodeProposal,
+  getAppliedProposalRecord,
+  type AppliedProposalRecord,
 } from "../agent/code-application.service.js";
 
 import {
@@ -35,35 +42,93 @@ import {
   runValidationSuite,
   type ValidationReport,
 } from "../agent/validation-runner.service.js";
+import { cancelValidationProcess } from "../agent/validation-runner.service.js";
 
 const app = express();
-const PORT = 4000;
+const PORT = Number(process.env.PORT ?? 4000);
+const storageRoot = process.env.DEMO_STORAGE_ROOT ??
+  path.join(os.tmpdir(), "devtask-ai-demo");
+const sessionTtlMs = Number(process.env.DEMO_SESSION_TTL_MS ?? 24 * 60 * 60 * 1000);
+const demoSessionStore = new FileDemoSessionStore(storageRoot, sessionTtlMs);
+void demoSessionStore.recoverInterruptedValidationJobs().catch((error) => {
+  console.error("Validation job startup recovery failed:", error);
+});
 
-const pendingPlans = new Map<string, TaskPlan | MultiTicketPlan>();
-const activityLogs = new Map<string, AgentActivityEvent[]>();
+function getSessionId(req: express.Request): string {
+  const fromRequest = (req as express.Request & { demoSessionId?: string }).demoSessionId;
+  if (fromRequest) return fromRequest;
+  const fromHeader = req.header("x-demo-session-id");
+  if (
+    typeof fromHeader === "string" &&
+    /^[a-zA-Z0-9_-]{16,128}$/.test(fromHeader)
+  ) {
+    return fromHeader;
+  }
+  return randomUUID();
+}
 
-const pendingCodeProposals = new Map<string, CodeChangeProposal>();
-const applyingCodeProposals = new Set<string>();
+const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
-let isValidationRunning = false;
-let latestValidationReport: ValidationReport | null = null;
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: "cross-origin" },
+}));
 
-app.use(
-  cors({
-    origin: "http://localhost:3000",
-  }),
-);
+app.use(rateLimit({
+  windowMs: 60 * 1000,
+  limit: Number(process.env.PUBLIC_REQUEST_LIMIT ?? 60),
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: "Too many requests. Please try again later.",
+  },
+}));
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error("Origin is not allowed."));
+  },
+  exposedHeaders: ["x-demo-session-id"],
+}));
+
+app.use(async (req, res, next) => {
+  const sessionId = getSessionId(req);
+  try {
+    await demoSessionStore.ensure(sessionId);
+    res.setHeader("x-demo-session-id", sessionId);
+    res.locals.demoSessionId = sessionId;
+    (req as express.Request & { demoSessionId: string }).demoSessionId = sessionId;
+    next();
+  } catch (error) {
+    console.error("Demo session storage failed:", error);
+    res.status(503).json({
+      success: false,
+      error: "Demo session storage is unavailable.",
+    });
+  }
+});
 
 app.use(express.json({ limit: "2mb" }));
 
-function recordActivity(
+async function recordActivity(
+  req: express.Request,
   planId: string,
   activity: AgentActivityEvent,
 ) {
-  const existing = activityLogs.get(planId) ?? [];
-  existing.push(activity);
-  activityLogs.set(planId, existing);
-
+  const sessionId = getSessionId(req);
+  await demoSessionStore.update(sessionId, (state) => {
+    const existing = Array.isArray(state.activities[planId])
+      ? state.activities[planId] as unknown[]
+      : [];
+    state.activities[planId] = [...existing, activity];
+  });
   console.log(`[Agent Activity] ${activity.message}`);
 }
 
@@ -75,10 +140,22 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+// Readiness check
+app.get("/api/ready", async (_req, res) => {
+  try {
+    const probe = await demoSessionStore.ensure("__readiness_probe__");
+    await demoSessionStore.update(probe.id, () => {});
+    res.json({ status: "ready", service: "AI Development Task Assistant" });
+  } catch {
+    res.status(503).json({ status: "not_ready", service: "AI Development Task Assistant" });
+  }
+});
+
 // Retrieve activity events
-app.get("/api/activity/:planId", (req, res) => {
+app.get("/api/activity/:planId", async (req, res) => {
   const { planId } = req.params;
-  const activities = activityLogs.get(planId);
+  const state = await demoSessionStore.get(getSessionId(req));
+  const activities = state?.activities[planId];
 
   if (!activities) {
     res.status(404).json({
@@ -113,10 +190,12 @@ app.post("/api/plan", async (req, res) => {
   }
 
   const planId = randomUUID();
-  activityLogs.set(planId, []);
+  await demoSessionStore.update(getSessionId(req), (state) => {
+    state.activities[planId] = [];
+  });
 
   const onActivity = (activity: AgentActivityEvent) => {
-    recordActivity(planId, activity);
+    void recordActivity(req, planId, activity);
   };
 
   try {
@@ -126,7 +205,9 @@ app.post("/api/plan", async (req, res) => {
       onActivity,
     );
 
-    pendingPlans.set(planId, plan);
+    await demoSessionStore.update(getSessionId(req), (state) => {
+      state.pendingPlans[planId] = plan;
+    });
 
     res.json({
       success: true,
@@ -160,8 +241,10 @@ app.post("/api/agent/execute", async (req, res) => {
   try {
     console.log("[API] Starting intelligent agent orchestration.");
 
+    const workspacePath = await demoSessionStore.getWorkspacePath(getSessionId(req));
     const orchestration = await orchestrateDeveloperRequest(
       request.trim(),
+      workspacePath,
     );
 
     let pendingPlanId: string | null = null;
@@ -174,21 +257,18 @@ app.post("/api/agent/execute", async (req, res) => {
       const planId = randomUUID();
       pendingPlanId = planId;
 
-      pendingPlans.set(
-        planId,
-        orchestration.result as TaskPlan | MultiTicketPlan,
-      );
-
-      activityLogs.set(planId, []);
+      await demoSessionStore.update(getSessionId(req), (state) => {
+        state.pendingPlans[planId] = orchestration.result as unknown;
+        state.activities[planId] = [];
+      });
     }
 
     if (orchestration.decision.intent === "code_proposal") {
       const proposal = orchestration.result as CodeChangeProposal;
 
-      pendingCodeProposals.set(
-        proposal.proposalId,
-        proposal,
-      );
+      await demoSessionStore.update(getSessionId(req), (state) => {
+        state.pendingCodeProposals[proposal.proposalId] = proposal;
+      });
 
       pendingProposalId = proposal.proposalId;
     }
@@ -227,7 +307,11 @@ app.post("/api/approve", async (req, res) => {
     return;
   }
 
-  const plan = pendingPlans.get(planId);
+  const sessionState = await demoSessionStore.get(getSessionId(req));
+  const plan = sessionState?.pendingPlans[planId] as
+    | TaskPlan
+    | MultiTicketPlan
+    | undefined;
 
   if (!plan) {
     res.status(404).json({
@@ -238,10 +322,12 @@ app.post("/api/approve", async (req, res) => {
   }
 
   // Consume the pending plan to prevent duplicate approval.
-  pendingPlans.delete(planId);
+  await demoSessionStore.update(getSessionId(req), (state) => {
+    delete state.pendingPlans[planId];
+  });
 
   const onActivity = (activity: AgentActivityEvent) => {
-    recordActivity(planId, activity);
+    void recordActivity(req, planId, activity);
   };
 
   try {
@@ -285,7 +371,7 @@ app.post("/api/approve", async (req, res) => {
 });
 
 // Reject a pending ticket plan
-app.post("/api/reject", (req, res) => {
+app.post("/api/reject", async (req, res) => {
   const { planId } = req.body;
 
   if (typeof planId !== "string" || !planId.trim()) {
@@ -296,7 +382,8 @@ app.post("/api/reject", (req, res) => {
     return;
   }
 
-  if (!pendingPlans.has(planId)) {
+  const sessionState = await demoSessionStore.get(getSessionId(req));
+  if (!sessionState?.pendingPlans[planId]) {
     res.status(404).json({
       success: false,
       error: "Plan not found or already processed.",
@@ -304,7 +391,9 @@ app.post("/api/reject", (req, res) => {
     return;
   }
 
-  pendingPlans.delete(planId);
+  await demoSessionStore.update(getSessionId(req), (state) => {
+    delete state.pendingPlans[planId];
+  });
 
   res.json({
     success: true,
@@ -317,7 +406,8 @@ app.post("/api/workspace/inspect", async (_req, res) => {
   try {
     console.log("Starting AI workspace inspection...");
 
-    const result = await inspectWorkspace();
+    const workspacePath = await demoSessionStore.getWorkspacePath(getSessionId(_req));
+    const result = await inspectWorkspace(workspacePath);
 
     res.json({
       success: true,
@@ -355,14 +445,15 @@ app.post("/api/code/propose", async (req, res) => {
   try {
     console.log("Starting AI code change proposal...");
 
+    const workspacePath = await demoSessionStore.getWorkspacePath(getSessionId(req));
     const proposal = await generateCodeChangeProposal(
       request.trim(),
+      workspacePath,
     );
 
-    pendingCodeProposals.set(
-      proposal.proposalId,
-      proposal,
-    );
+    await demoSessionStore.update(getSessionId(req), (state) => {
+      state.pendingCodeProposals[proposal.proposalId] = proposal;
+    });
 
     console.log(
       `Code proposal generated: ${proposal.proposalId}`,
@@ -389,10 +480,13 @@ app.post("/api/code/propose", async (req, res) => {
 });
 
 // Retrieve a pending code proposal
-app.get("/api/code/proposal/:proposalId", (req, res) => {
+app.get("/api/code/proposal/:proposalId", async (req, res) => {
   const { proposalId } = req.params;
 
-  const proposal = pendingCodeProposals.get(proposalId);
+  const state = await demoSessionStore.get(getSessionId(req));
+  const proposal = state?.pendingCodeProposals[proposalId] as
+    | CodeChangeProposal
+    | undefined;
 
   if (!proposal) {
     res.status(404).json({
@@ -433,7 +527,10 @@ app.post("/api/code/apply", async (req, res) => {
     return;
   }
 
-  const proposal = pendingCodeProposals.get(proposalId);
+  const state = await demoSessionStore.get(getSessionId(req));
+  const proposal = state?.pendingCodeProposals[proposalId] as
+    | CodeChangeProposal
+    | undefined;
 
   if (!proposal) {
     res.status(404).json({
@@ -443,7 +540,7 @@ app.post("/api/code/apply", async (req, res) => {
     return;
   }
 
-  if (applyingCodeProposals.has(proposalId)) {
+  if (state?.applyingCodeProposals.includes(proposalId)) {
     res.status(409).json({
       success: false,
       error: "This proposal is already being applied.",
@@ -451,14 +548,23 @@ app.post("/api/code/apply", async (req, res) => {
     return;
   }
 
-  applyingCodeProposals.add(proposalId);
+  await demoSessionStore.update(getSessionId(req), (session) => {
+    session.applyingCodeProposals.push(proposalId);
+  });
 
   try {
     console.log(`Applying approved code proposal: ${proposalId}`);
 
-    const result = await applyApprovedCodeProposal(proposal);
+    const workspacePath = await demoSessionStore.getWorkspacePath(getSessionId(req));
+    const result = await applyApprovedCodeProposal(proposal, workspacePath);
 
-    pendingCodeProposals.delete(proposalId);
+    await demoSessionStore.update(getSessionId(req), (session) => {
+      delete session.pendingCodeProposals[proposalId];
+      const appliedRecord = getAppliedProposalRecord(proposalId);
+      if (appliedRecord) {
+        session.appliedProposals[proposalId] = appliedRecord;
+      }
+    });
 
     console.log(
       `Code proposal applied successfully: ${proposalId}`,
@@ -482,7 +588,10 @@ app.post("/api/code/apply", async (req, res) => {
       filesModified: false,
     });
   } finally {
-    applyingCodeProposals.delete(proposalId);
+    await demoSessionStore.update(getSessionId(req), (session) => {
+      session.applyingCodeProposals =
+        session.applyingCodeProposals.filter((id) => id !== proposalId);
+    });
   }
 });
 
@@ -501,7 +610,8 @@ app.post("/api/code/rollback", async (req, res) => {
     return;
   }
 
-  if (applyingCodeProposals.has(proposalId)) {
+  const state = await demoSessionStore.get(getSessionId(req));
+  if (state?.applyingCodeProposals.includes(proposalId)) {
     res.status(409).json({
       success: false,
       error: "This proposal is currently being processed.",
@@ -509,12 +619,23 @@ app.post("/api/code/rollback", async (req, res) => {
     return;
   }
 
-  applyingCodeProposals.add(proposalId);
+  await demoSessionStore.update(getSessionId(req), (session) => {
+    session.applyingCodeProposals.push(proposalId);
+  });
 
   try {
     console.log(`Rolling back code proposal: ${proposalId}`);
 
-    const result = await rollbackAppliedCodeProposal(proposalId);
+    const persistedRecord = state?.appliedProposals[proposalId];
+    const workspacePath = await demoSessionStore.getWorkspacePath(getSessionId(req));
+    const result = await rollbackAppliedCodeProposal(
+      proposalId,
+      persistedRecord as AppliedProposalRecord | undefined,
+      workspacePath,
+    );
+    await demoSessionStore.update(getSessionId(req), (session) => {
+      delete session.appliedProposals[proposalId];
+    });
 
     console.log(`Code proposal rolled back: ${proposalId}`);
 
@@ -535,12 +656,15 @@ app.post("/api/code/rollback", async (req, res) => {
           : "Unable to roll back the code proposal.",
     });
   } finally {
-    applyingCodeProposals.delete(proposalId);
+    await demoSessionStore.update(getSessionId(req), (session) => {
+      session.applyingCodeProposals =
+        session.applyingCodeProposals.filter((id) => id !== proposalId);
+    });
   }
 });
 
 // Reject a code proposal
-app.post("/api/code/reject", (req, res) => {
+app.post("/api/code/reject", async (req, res) => {
   const { proposalId } = req.body;
 
   if (
@@ -554,7 +678,8 @@ app.post("/api/code/reject", (req, res) => {
     return;
   }
 
-  if (applyingCodeProposals.has(proposalId)) {
+  const state = await demoSessionStore.get(getSessionId(req));
+  if (state?.applyingCodeProposals.includes(proposalId)) {
     res.status(409).json({
       success: false,
       error: "This proposal is currently being applied.",
@@ -562,7 +687,7 @@ app.post("/api/code/reject", (req, res) => {
     return;
   }
 
-  if (!pendingCodeProposals.has(proposalId)) {
+  if (!state?.pendingCodeProposals[proposalId]) {
     res.status(404).json({
       success: false,
       error: "Code proposal not found or already processed.",
@@ -570,7 +695,9 @@ app.post("/api/code/reject", (req, res) => {
     return;
   }
 
-  pendingCodeProposals.delete(proposalId);
+  await demoSessionStore.update(getSessionId(req), (session) => {
+    delete session.pendingCodeProposals[proposalId];
+  });
 
   res.json({
     success: true,
@@ -580,8 +707,12 @@ app.post("/api/code/reject", (req, res) => {
 });
 
 // Run the predefined automated validation pipeline
-app.post("/api/validation/run", async (_req, res) => {
-  if (isValidationRunning) {
+app.post("/api/validation/run", async (req, res) => {
+  const sessionId = getSessionId(req);
+  const state = await demoSessionStore.get(sessionId);
+  const existingRunning = Object.values(state?.validationJobs ?? {})
+    .find((job) => job.status === "queued" || job.status === "running");
+  if (existingRunning) {
     res.status(409).json({
       success: false,
       error: "A validation pipeline is already running.",
@@ -589,48 +720,126 @@ app.post("/api/validation/run", async (_req, res) => {
     return;
   }
 
-  isValidationRunning = true;
+  const jobId = randomUUID();
+  await demoSessionStore.update(sessionId, (session) => {
+    session.isValidationRunning = true;
+    session.validationJobs[jobId] = {
+      id: jobId,
+      status: "queued",
+      createdAt: new Date().toISOString(),
+      startedAt: null,
+      completedAt: null,
+      progress: 0,
+      report: null,
+      error: null,
+    };
+  });
+
+  void runValidationJob(sessionId, jobId);
+  res.status(202).json({
+    success: true,
+    jobId,
+    status: "queued",
+    message: "Validation job queued.",
+  });
+});
+
+async function runValidationJob(sessionId: string, jobId: string): Promise<void> {
+  const workspacePath = await demoSessionStore.getWorkspacePath(sessionId);
+  await demoSessionStore.update(sessionId, (session) => {
+    const job = session.validationJobs[jobId];
+    if (job) {
+      job.status = "running";
+      job.startedAt = new Date().toISOString();
+      job.progress = 5;
+    }
+  });
 
   console.log("Starting automated validation pipeline...");
+  let progress = 10;
 
   try {
     const report = await runValidationSuite((result) => {
       console.log(
         `[Validation] ${result.name}: ${result.status} (${result.durationMs}ms)`,
       );
-    });
+      progress = Math.min(95, progress + 17);
+      void demoSessionStore.update(sessionId, (session) => {
+        const job = session.validationJobs[jobId];
+        if (job) job.progress = progress;
+      });
+    }, workspacePath, jobId);
 
-    latestValidationReport = report;
-
-    console.log(
-      `Validation completed. Passed: ${report.summary.passed}, Failed: ${report.summary.failed}, Skipped: ${report.summary.skipped}, Timed out: ${report.summary.timedOut}`,
-    );
-
-    res.status(report.success ? 200 : 422).json({
-      success: report.success,
-      message: report.success
-        ? "All validation checks passed."
-        : "Validation completed with failures or skipped checks.",
-      report,
+    await demoSessionStore.update(sessionId, (session) => {
+      session.latestValidationReport = report;
+      session.isValidationRunning = false;
+      const job = session.validationJobs[jobId];
+      if (job) {
+        job.status = report.success ? "passed" : "failed";
+        job.completedAt = new Date().toISOString();
+        job.progress = 100;
+        job.report = report;
+      }
     });
   } catch (error) {
     console.error("Validation pipeline failed:", error);
-
-    res.status(500).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Unable to execute the validation pipeline.",
+    await demoSessionStore.update(sessionId, (session) => {
+      session.isValidationRunning = false;
+      const job = session.validationJobs[jobId];
+      if (job) {
+        job.status = "failed";
+        job.completedAt = new Date().toISOString();
+        job.error =
+          error instanceof Error
+            ? error.message
+            : "Unable to execute the validation pipeline.";
+      }
     });
-  } finally {
-    isValidationRunning = false;
   }
+}
+
+app.get("/api/validation/jobs/:jobId", async (req, res) => {
+  const state = await demoSessionStore.get(getSessionId(req));
+  const job = state?.validationJobs[req.params.jobId];
+  if (!job) {
+    res.status(404).json({ success: false, error: "Validation job not found." });
+    return;
+  }
+  res.json({ success: true, job });
+});
+
+app.post("/api/validation/jobs/:jobId/cancel", async (req, res) => {
+  const sessionId = getSessionId(req);
+  const state = await demoSessionStore.get(sessionId);
+  const job = state?.validationJobs[req.params.jobId];
+  if (!job) {
+    res.status(404).json({ success: false, error: "Validation job not found." });
+    return;
+  }
+  if (job.status !== "queued" && job.status !== "running") {
+    res.status(409).json({ success: false, error: "Validation job is already completed." });
+    return;
+  }
+
+  cancelValidationProcess(req.params.jobId);
+  await demoSessionStore.update(sessionId, (session) => {
+    const current = session.validationJobs[req.params.jobId];
+    if (current) {
+      current.status = "cancelled";
+      current.completedAt = new Date().toISOString();
+      current.error = "Cancelled by the session owner.";
+    }
+    session.isValidationRunning = false;
+  });
+
+  res.json({ success: true, message: "Validation job cancelled." });
 });
 
 // Analyse validation failures and generate a corrective proposal
-app.post("/api/validation/analyse", async (_req, res) => {
-  if (isValidationRunning) {
+app.post("/api/validation/analyse", async (req, res) => {
+  const sessionId = getSessionId(req);
+  const state = await demoSessionStore.get(sessionId);
+  if (state?.isValidationRunning) {
     res.status(409).json({
       success: false,
       error: "Validation is currently running. Please wait.",
@@ -638,7 +847,7 @@ app.post("/api/validation/analyse", async (_req, res) => {
     return;
   }
 
-  if (!latestValidationReport) {
+  if (!state?.latestValidationReport) {
     res.status(400).json({
       success: false,
       error: "Run validation before requesting AI failure analysis.",
@@ -646,6 +855,7 @@ app.post("/api/validation/analyse", async (_req, res) => {
     return;
   }
 
+  const latestValidationReport = state.latestValidationReport as ValidationReport;
   if (latestValidationReport.success) {
     res.status(400).json({
       success: false,
@@ -659,12 +869,12 @@ app.post("/api/validation/analyse", async (_req, res) => {
 
     const result = await analyseValidationFailures(
       latestValidationReport,
+      await demoSessionStore.getWorkspacePath(sessionId),
     );
 
-    pendingCodeProposals.set(
-      result.proposal.proposalId,
-      result.proposal,
-    );
+    await demoSessionStore.update(sessionId, (session) => {
+      session.pendingCodeProposals[result.proposal.proposalId] = result.proposal;
+    });
 
     console.log(
       `AI corrective proposal generated: ${result.proposal.proposalId}`,
@@ -692,7 +902,36 @@ app.post("/api/validation/analyse", async (_req, res) => {
   }
 });
 
-// Start backend server
-app.listen(PORT, () => {
-  console.log(`Backend API running at http://localhost:${PORT}`);
+app.use((error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+  console.error("Unexpected API error:", error);
+  res.status(500).json({
+    success: false,
+    error: "An unexpected server error occurred.",
+  });
 });
+
+const cleanupInterval = setInterval(() => {
+  void demoSessionStore.cleanupExpired().catch((error) => {
+    console.error("Demo session cleanup failed:", error);
+  });
+}, 60 * 60 * 1000);
+
+const server = app.listen(PORT, () => {
+  console.log(`Backend API running on port ${PORT}`);
+});
+
+async function gracefulShutdown(signal: string) {
+  console.log(`Received ${signal}. Shutting down gracefully.`);
+  clearInterval(cleanupInterval);
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.once("SIGTERM", () => void gracefulShutdown("SIGTERM"));
+process.once("SIGINT", () => void gracefulShutdown("SIGINT"));
