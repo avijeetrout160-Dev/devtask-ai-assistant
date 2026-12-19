@@ -225,11 +225,13 @@ async function resolveNpmCliPath(): Promise<string | null> {
 async function executeDependencyInstall(cwd: string): Promise<void> {
   const npmCli = await resolveNpmCliPath();
   const command = npmCli ? process.execPath : (process.platform === "win32" ? "npm.cmd" : "npm");
-  const args = npmCli ? [npmCli, "install", "--no-audit", "--no-fund"] : ["install", "--no-audit", "--no-fund"];
+  const args = npmCli
+    ? [npmCli, "install", "--include=dev", "--no-audit", "--no-fund"]
+    : ["install", "--include=dev", "--no-audit", "--no-fund"];
   const packageJsonPath = path.join(cwd, "package.json");
 
   console.log(
-    `[DependencySetup] install directory=${cwd}; package=${packageJsonPath}; npm=${npmCli ?? command}`,
+    `[DependencySetup] install directory=${cwd}; package=${packageJsonPath}; npm=${npmCli ?? command}; NODE_ENV=${process.env.NODE_ENV ?? "(unset)"}; npm_config_production=${process.env.npm_config_production ?? "(unset)"}; npm_config_omit=${process.env.npm_config_omit ?? "(unset)"}`,
   );
 
   await new Promise<void>((resolve, reject) => {
@@ -237,6 +239,12 @@ async function executeDependencyInstall(cwd: string): Promise<void> {
       cwd,
       shell: !npmCli && process.platform === "win32",
       windowsHide: true,
+      env: {
+        ...process.env,
+        NODE_ENV: "development",
+        npm_config_production: "false",
+        npm_config_omit: "dev,optional=false",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";

@@ -64,6 +64,51 @@ test("cancelValidationProcess reports a missing running process safely", () => {
   assert.equal(cancelValidationProcess("missing-job"), false);
 });
 
+test("production NODE_ENV installs root TypeScript devDependencies", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "devtask-prod-npm-"));
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousProduction = process.env.npm_config_production;
+  const previousOmit = process.env.npm_config_omit;
+  process.env.NODE_ENV = "production";
+  process.env.npm_config_production = "true";
+  process.env.npm_config_omit = "dev";
+
+  try {
+    await mkdir(path.join(workspace, "frontend"), { recursive: true });
+    await writeFile(
+      path.join(workspace, "package.json"),
+      JSON.stringify({
+        name: "devtask-production-npm",
+        private: true,
+        devDependencies: { typescript: "^5" },
+      }),
+      "utf8",
+    );
+    await writeFile(
+      path.join(workspace, "frontend", "package.json"),
+      JSON.stringify({
+        name: "devtask-production-npm-frontend",
+        private: true,
+        scripts: { lint: "eslint src", typecheck: "tsc --noEmit", build: "tsc --noEmit" },
+        dependencies: { next: "^16", react: "^19", "react-dom": "^19" },
+        devDependencies: { eslint: "^10", typescript: "^5" },
+      }),
+      "utf8",
+    );
+
+    await ensureSessionDependencies(workspace);
+    assert.equal(await hasRequiredRootDependencies(workspace), true);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+    if (previousProduction === undefined) delete process.env.npm_config_production;
+    else process.env.npm_config_production = previousProduction;
+    if (previousOmit === undefined) delete process.env.npm_config_omit;
+    else process.env.npm_config_omit = previousOmit;
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("real root npm install provides a working TypeScript executable", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "devtask-npm-install-"));
   try {
@@ -103,8 +148,12 @@ test("root dependency setup rejects missing TypeScript and tsc", async () => {
   try {
     await mkdir(path.join(workspace, "frontend"), { recursive: true });
     await writeFile(path.join(workspace, "package.json"), '{"name":"demo","devDependencies":{"typescript":"^5"}}', "utf8");
-    await writeFile(path.join(workspace, "frontend", "package.json"), '{"name":"demo-frontend"}', "utf8");
-    await seedInstalledDeps(workspace);
+    await writeFile(path.join(workspace, "frontend", "package.json"), JSON.stringify({
+      name: "demo-frontend",
+      scripts: { lint: "eslint src", typecheck: "tsc --noEmit", build: "tsc --noEmit" },
+      dependencies: { next: "^16", react: "^19", "react-dom": "^19" },
+      devDependencies: { eslint: "^10", typescript: "^5" },
+    }), "utf8");
 
     await rm(path.join(workspace, "node_modules", "typescript"), { recursive: true, force: true });
     await assert.rejects(
