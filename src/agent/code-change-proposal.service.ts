@@ -3,6 +3,7 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { GoogleGenAI } from "@google/genai";
 import { connectToWorkspaceServer } from "../services/workspace-mcp-client.service.js";
+import { REQUIRED_DEMO_FILES } from "../demo-template/required-files.js";
 
 const apiKey = process.env.GEMINI_API_KEY;
 
@@ -50,24 +51,7 @@ const ALLOWED_EXTENSIONS = new Set([
   ".yaml",
 ]);
 
-const filesToInspect = [
-  "package.json",
-  "tsconfig.json",
-  "src/index.ts",
-  "src/agent/agent.service.ts",
-  "src/agent/validation-runner.service.ts",
-  "src/agent/self-correction.service.ts",
-  "src/agent/code-change-proposal.service.ts",
-  "src/agent/code-application.service.ts",
-  "src/server/api-server.ts",
-  "src/server/ticket-server.ts",
-  "src/server/workspace-server.ts",
-  "src/services/mcp-client.service.ts",
-  "src/services/workspace-mcp-client.service.ts",
-  "src/services/gemini.service.ts",
-  "frontend/package.json",
-  "frontend/src/app/page.tsx",
-];
+const filesToInspect = [...REQUIRED_DEMO_FILES];
 
 interface WorkspaceFile {
   path: string;

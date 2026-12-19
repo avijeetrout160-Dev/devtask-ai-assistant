@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { REQUIRED_DEMO_FILES } from "../demo-template/required-files.js";
 
 // Permanently restrict the server to the DevTask AI project root.
 const currentFile = fileURLToPath(import.meta.url);
@@ -18,15 +19,27 @@ const projectRoot = process.env.DEMO_WORKSPACE_ROOT
   : path.resolve(path.dirname(currentFile), "../..");
 
 async function verifyWorkspaceTemplate(): Promise<void> {
-  for (const requiredDirectory of ["src", "frontend"]) {
+  const rootStats = await lstat(projectRoot);
+  if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) {
+    throw new Error("Session workspace root is unsafe or missing.");
+  }
+  const realRoot = await realpath(projectRoot);
+
+  for (const relativePath of REQUIRED_DEMO_FILES) {
+    const requiredPath = path.join(projectRoot, relativePath);
+    const relative = path.relative(realRoot, path.resolve(requiredPath));
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new Error(`Unsafe workspace path: ${relativePath}`);
+    }
     try {
-      const stats = await lstat(path.join(projectRoot, requiredDirectory));
-      if (!stats.isDirectory()) {
-        throw new Error(`Required workspace path is not a directory: ${requiredDirectory}`);
+      const stats = await lstat(requiredPath);
+      if (stats.isSymbolicLink() || !stats.isFile()) {
+        throw new Error(`Unsafe or unreadable workspace entry: ${relativePath}`);
       }
+      await readFile(requiredPath, "utf8");
     } catch (error) {
       throw new Error(
-        `Workspace initialization incomplete: missing ${requiredDirectory}/ (${error instanceof Error ? error.message : "unknown error"})`,
+        `Workspace initialization incomplete: missing or unreadable ${relativePath} (${error instanceof Error ? error.message : "unknown error"})`,
       );
     }
   }

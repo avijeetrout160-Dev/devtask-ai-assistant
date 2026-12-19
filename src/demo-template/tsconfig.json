@@ -4,6 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "noEmit": true,
+    "lib": ["ES2022", "DOM"],
     "outDir": "dist"
   },
   "include": ["src/**/*.ts"]

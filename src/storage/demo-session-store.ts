@@ -1,7 +1,8 @@
-import { mkdir, readdir, rename, rm, writeFile, readFile, cp, lstat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, writeFile, readFile, cp, lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { REQUIRED_DEMO_FILES } from "../demo-template/required-files.js";
 
 export interface DemoSessionState {
   id: string;
@@ -38,6 +39,7 @@ export interface DemoSessionStore {
   getWorkspacePath(sessionId: string): Promise<string>;
   delete(sessionId: string): Promise<void>;
   recoverInterruptedValidationJobs(): Promise<number>;
+  validateWorkspace(sessionId: string): Promise<string[]>;
 }
 
 const locks = new Map<string, Promise<void>>();
@@ -70,17 +72,16 @@ export class FileDemoSessionStore implements DemoSessionStore {
       process.env.DEMO_TEMPLATE_ROOT ??
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-template");
 
-    const requiredPaths = [
-      path.join(workspaceTemplate, "src"),
-      path.join(workspaceTemplate, "frontend"),
-      path.join(workspaceTemplate, "package.json"),
-    ];
-
-    for (const requiredPath of requiredPaths) {
+    for (const relativePath of REQUIRED_DEMO_FILES) {
+      const requiredPath = path.join(workspaceTemplate, relativePath);
       try {
-        await lstat(requiredPath);
+        const stats = await lstat(requiredPath);
+        if (stats.isSymbolicLink() || !stats.isFile()) {
+          throw new Error(`Unsafe template entry: ${relativePath}`);
+        }
+        await readFile(requiredPath, "utf8");
       } catch {
-        throw new Error(`Demo workspace template is missing: ${requiredPath}`);
+        throw new Error(`Demo workspace template is incomplete: missing or unsafe ${relativePath}`);
       }
     }
 
@@ -122,12 +123,14 @@ export class FileDemoSessionStore implements DemoSessionStore {
       const existing = await this.getUnlocked(sessionId);
       if (existing) {
         await this.ensureRequiredWorkspaceFiles(workspace);
+        await this.validateWorkspace(sessionId);
         this.touchUnlocked(existing);
         await this.writeUnlocked(existing);
         return existing;
       }
       const state = this.createState(sessionId);
       await this.seedWorkspace(workspace);
+      await this.validateWorkspace(sessionId);
       await this.writeUnlocked(state);
       return state;
     });
@@ -158,6 +161,38 @@ export class FileDemoSessionStore implements DemoSessionStore {
     const workspace = this.workspacePath(sessionId);
     await mkdir(workspace, { recursive: true });
     return workspace;
+  }
+
+  async validateWorkspace(sessionId: string): Promise<string[]> {
+    const workspace = await this.getWorkspacePath(sessionId);
+    const workspaceRoot = await lstat(workspace);
+    if (workspaceRoot.isSymbolicLink()) {
+      throw new Error("Session workspace root is a symlink.");
+    }
+    const realWorkspace = await realpath(workspace);
+    const missing: string[] = [];
+
+    for (const relativePath of REQUIRED_DEMO_FILES) {
+      const targetPath = path.join(workspace, relativePath);
+      const relative = path.relative(realWorkspace, path.resolve(targetPath));
+      if (relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new Error(`Unsafe required workspace path: ${relativePath}`);
+      }
+      try {
+        const stats = await lstat(targetPath);
+        if (stats.isSymbolicLink() || !stats.isFile()) {
+          throw new Error(`Unsafe workspace entry: ${relativePath}`);
+        }
+        await readFile(targetPath, "utf8");
+      } catch {
+        missing.push(relativePath);
+      }
+    }
+
+    if (missing.length > 0) {
+      throw new Error(`Workspace integrity failure: missing or unreadable ${missing.join(", ")}`);
+    }
+    return [...REQUIRED_DEMO_FILES];
   }
 
   async delete(sessionId: string): Promise<void> {
@@ -233,13 +268,39 @@ export class FileDemoSessionStore implements DemoSessionStore {
       process.env.DEMO_TEMPLATE_ROOT ??
       path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-template");
 
-    for (const relativePath of ["src", "frontend", "package.json", "tsconfig.json"]) {
+    for (const relativePath of REQUIRED_DEMO_FILES) {
       const sourcePath = path.join(workspaceTemplate, relativePath);
       const targetPath = path.join(workspace, relativePath);
+      if (
+        relativePath.includes("..") ||
+        path.isAbsolute(relativePath) ||
+        path.win32.isAbsolute(relativePath)
+      ) {
+        throw new Error(`Unsafe template path: ${relativePath}`);
+      }
       try {
-        await lstat(targetPath);
-      } catch {
-        await cp(sourcePath, targetPath, { recursive: true });
+        const sourceStats = await lstat(sourcePath);
+        if (sourceStats.isSymbolicLink() || !sourceStats.isFile()) {
+          throw new Error(`Unsafe or unreadable template entry: ${relativePath}`);
+        }
+        await readFile(sourcePath, "utf8");
+      } catch (error) {
+        throw new Error(
+          `Demo workspace template is incomplete: missing or unsafe ${relativePath} (${error instanceof Error ? error.message : "unknown error"})`,
+        );
+      }
+      try {
+        const targetStats = await lstat(targetPath);
+        if (targetStats.isSymbolicLink()) {
+          throw new Error(`Unsafe symlink in session workspace: ${relativePath}`);
+        }
+      } catch (error) {
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+          await mkdir(path.dirname(targetPath), { recursive: true });
+          await cp(sourcePath, targetPath, { recursive: false });
+        } else {
+          throw error;
+        }
       }
     }
   }

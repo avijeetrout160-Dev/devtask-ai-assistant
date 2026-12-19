@@ -1,0 +1,18 @@
+export const REQUIRED_DEMO_FILES = [
+  "package.json",
+  "tsconfig.json",
+  "src/index.ts",
+  "src/agent/agent.service.ts",
+  "src/agent/validation-runner.service.ts",
+  "src/agent/self-correction.service.ts",
+  "src/agent/code-change-proposal.service.ts",
+  "src/agent/code-application.service.ts",
+  "src/server/api-server.ts",
+  "src/server/ticket-server.ts",
+  "src/server/workspace-server.ts",
+  "src/services/mcp-client.service.ts",
+  "src/services/workspace-mcp-client.service.ts",
+  "src/services/gemini.service.ts",
+  "frontend/package.json",
+  "frontend/src/app/page.tsx",
+] as const;
