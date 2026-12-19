@@ -7,6 +7,8 @@ import { FileDemoSessionStore } from "../storage/demo-session-store.js";
 import { connectToWorkspaceServer } from "./workspace-mcp-client.service.js";
 
 test("two concurrent session MCP connections remain isolated", async () => {
+  const previous = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
   const root = await mkdtemp(path.join(os.tmpdir(), "devtask-mcp-concurrent-"));
   const store = new FileDemoSessionStore(root, 60_000);
   const clients = [];
@@ -35,6 +37,8 @@ test("two concurrent session MCP connections remain isolated", async () => {
     assert.equal(firstResult.isError, undefined);
     assert.equal(secondResult.isError, undefined);
   } finally {
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
     for (const client of clients) await client.close();
     await rm(root, { recursive: true, force: true });
   }

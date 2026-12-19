@@ -58,7 +58,7 @@ const tickets: Ticket[] = [
 ];
 
 // Create MCP server
-const server = new McpServer({
+export const ticketMcpServer = new McpServer({
   name: "development-ticket-server",
   version: "1.0.0",
 });
@@ -111,7 +111,7 @@ async function executeTool<T>(
 }
 
 // 1. Get ticket by ID
-server.registerTool(
+ticketMcpServer.registerTool(
   "get_ticket",
   {
     description: "Get development ticket details using its ticket ID.",
@@ -134,7 +134,7 @@ server.registerTool(
 );
 
 // 2. List tickets with optional filters
-server.registerTool(
+ticketMcpServer.registerTool(
   "list_tickets",
   {
     description:
@@ -163,7 +163,7 @@ server.registerTool(
 );
 
 // 3. Search tickets by keyword
-server.registerTool(
+ticketMcpServer.registerTool(
   "search_tickets",
   {
     description:
@@ -198,7 +198,7 @@ server.registerTool(
 );
 
 // 4. Create a new development ticket
-server.registerTool(
+ticketMcpServer.registerTool(
   "create_ticket",
   {
     description: "Create a new development ticket.",
@@ -238,7 +238,7 @@ server.registerTool(
 );
 
 // 5. Update ticket status
-server.registerTool(
+ticketMcpServer.registerTool(
   "update_ticket_status",
   {
     description: "Update the status of an existing development ticket.",
@@ -271,4 +271,4 @@ server.registerTool(
 
 // Start MCP server using standard input/output
 console.error("Development Ticket MCP Server starting...");
-serveStdio(() => server);
+serveStdio(() => ticketMcpServer);

@@ -1,12 +1,22 @@
 
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { McpServer } from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
 import path from "node:path";
 import { lstat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { Transport } from "@modelcontextprotocol/client";
 
 const MCP_CONNECTION_TIMEOUT_MS = 15000;
+
+function isProductionMcpMode(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.RENDER === "true" ||
+    process.env.DEPLOYMENT_MODE === "production"
+  );
+}
 
 export interface TicketMcpLaunch {
   projectRoot: string;
@@ -38,6 +48,94 @@ export async function resolveTicketMcpLaunch(): Promise<TicketMcpLaunch> {
   };
 }
 
+export function createProductionTicketMcpServer(): McpServer {
+  const tickets: Array<{
+    id: string;
+    title: string;
+    description: string;
+    priority: "Low" | "Medium" | "High";
+    status: "Open" | "In Progress" | "Completed";
+    acceptanceCriteria: string[];
+  }> = [
+    { id: "TASK-101", title: "Implement user login", description: "Create a login page with email and password.", priority: "High" as const, status: "Open" as const, acceptanceCriteria: ["User can enter email and password", "Validate required fields", "Display login errors"] },
+    { id: "TASK-102", title: "Improve dashboard performance", description: "Optimise dashboard loading and API calls.", priority: "Medium" as const, status: "In Progress" as const, acceptanceCriteria: ["Reduce unnecessary API calls", "Improve initial loading time"] },
+    { id: "TASK-103", title: "Implement password reset functionality", description: "Allow users to securely reset forgotten passwords.", priority: "High" as const, status: "Open" as const, acceptanceCriteria: ["User can request a password reset email", "Generate a secure reset token"] },
+  ];
+  const server = new McpServer({ name: "development-ticket-server", version: "1.0.0" });
+
+  server.registerTool("get_ticket", {
+    description: "Get a development ticket by ID.",
+    inputSchema: { ticketId: z.string().trim().min(1).max(50) },
+  }, async ({ ticketId }) => {
+    const ticket = tickets.find((item) => item.id.toLowerCase() === ticketId.toLowerCase());
+    if (!ticket) throw new Error(`Ticket ${ticketId} was not found.`);
+    return { content: [{ type: "text" as const, text: JSON.stringify(ticket, null, 2) }] };
+  });
+
+  server.registerTool("list_tickets", {
+    description: "List development tickets.",
+    inputSchema: {
+      status: z.enum(["Open", "In Progress", "Completed"]).optional(),
+      priority: z.enum(["Low", "Medium", "High"]).optional(),
+    },
+  }, async ({ status, priority }) => {
+    const results = tickets.filter((ticket) =>
+      (!status || ticket.status === status) &&
+      (!priority || ticket.priority === priority),
+    );
+    return { content: [{ type: "text" as const, text: JSON.stringify({ total: results.length, tickets: results }, null, 2) }] };
+  });
+
+  server.registerTool("search_tickets", {
+    description: "Search development tickets.",
+    inputSchema: { keyword: z.string().trim().min(1).max(200) },
+  }, async ({ keyword }) => {
+    const term = keyword.toLowerCase();
+    const results = tickets.filter((ticket) =>
+      [ticket.id, ticket.title, ticket.description, ...ticket.acceptanceCriteria].join(" ").toLowerCase().includes(term),
+    );
+    return { content: [{ type: "text" as const, text: JSON.stringify({ keyword, total: results.length, tickets: results }, null, 2) }] };
+  });
+
+  server.registerTool("create_ticket", {
+    description: "Create a development ticket.",
+    inputSchema: {
+      title: z.string().trim().min(3).max(200),
+      description: z.string().trim().min(5).max(5000),
+      priority: z.enum(["Low", "Medium", "High"]),
+      acceptanceCriteria: z.array(z.string().trim().min(1).max(1000)).min(1).max(20),
+    },
+  }, async ({ title, description, priority, acceptanceCriteria }) => {
+    const highestId = tickets.reduce((highest, ticket) => Math.max(highest, Number(ticket.id.replace("TASK-", ""))), 100);
+    const ticket = {
+      id: `TASK-${highestId + 1}`,
+      title,
+      description,
+      priority,
+      status: "Open" as const,
+      acceptanceCriteria,
+    };
+    tickets.push(ticket);
+    return { content: [{ type: "text" as const, text: JSON.stringify({ message: "Ticket created successfully.", ticket }, null, 2) }] };
+  });
+
+  server.registerTool("update_ticket_status", {
+    description: "Update a ticket status.",
+    inputSchema: {
+      ticketId: z.string().trim().min(1).max(50),
+      status: z.enum(["Open", "In Progress", "Completed"]),
+    },
+  }, async ({ ticketId, status }) => {
+    const ticket = tickets.find((item) => item.id.toLowerCase() === ticketId.toLowerCase());
+    if (!ticket) throw new Error(`Ticket ${ticketId} was not found.`);
+    const previousStatus = ticket.status;
+    ticket.status = status;
+    return { content: [{ type: "text" as const, text: JSON.stringify({ message: "Ticket status updated successfully.", ticketId, previousStatus, newStatus: ticket.status }, null, 2) }] };
+  });
+
+  return server;
+}
+
 // Connect our application to the local ticket MCP server.
 export async function connectToTicketServer(): Promise<Client> {
   const client = new Client({
@@ -49,6 +147,10 @@ export async function connectToTicketServer(): Promise<Client> {
   let transport: Transport;
   if (remoteUrl) {
     transport = new StreamableHTTPClientTransport(new URL(remoteUrl));
+  } else if (isProductionMcpMode()) {
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await createProductionTicketMcpServer().connect(serverTransport);
+    transport = clientTransport;
   } else {
     const launch = await resolveTicketMcpLaunch();
     transport = new StdioClientTransport({
