@@ -9,6 +9,7 @@ import {
   cancelValidationProcess,
   ensureSessionDependencies,
   hasDependencySetupLock,
+  hasRequiredRootDependencies,
 } from "./validation-runner.service.js";
 
 function binName(name: string): string {
@@ -63,6 +64,40 @@ test("cancelValidationProcess reports a missing running process safely", () => {
   assert.equal(cancelValidationProcess("missing-job"), false);
 });
 
+test("real root npm install provides a working TypeScript executable", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "devtask-npm-install-"));
+  try {
+    await mkdir(workspace, { recursive: true });
+    await mkdir(path.join(workspace, "frontend"), { recursive: true });
+    await writeFile(
+      path.join(workspace, "package.json"),
+      JSON.stringify({
+        name: "devtask-npm-regression",
+        private: true,
+        devDependencies: { typescript: "^5" },
+      }),
+      "utf8",
+    );
+    await writeFile(
+      path.join(workspace, "frontend", "package.json"),
+      JSON.stringify({
+        name: "devtask-npm-regression-frontend",
+        private: true,
+        scripts: { lint: "eslint src", typecheck: "tsc --noEmit", build: "tsc --noEmit" },
+        dependencies: { next: "^16", react: "^19", "react-dom": "^19" },
+        devDependencies: { eslint: "^10", typescript: "^5" },
+      }),
+      "utf8",
+    );
+
+    await ensureSessionDependencies(workspace);
+
+    assert.equal(await hasRequiredRootDependencies(workspace), true);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("root dependency setup rejects missing TypeScript and tsc", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "devtask-dependencies-"));
   try {
@@ -74,7 +109,7 @@ test("root dependency setup rejects missing TypeScript and tsc", async () => {
     await rm(path.join(workspace, "node_modules", "typescript"), { recursive: true, force: true });
     await assert.rejects(
       ensureSessionDependencies(workspace, async () => {}),
-      /required TypeScript binaries are still missing/,
+      /required TypeScript dependencies are missing/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });

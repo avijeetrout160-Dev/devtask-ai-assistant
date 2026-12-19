@@ -85,6 +85,32 @@ async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
+async function executableExists(filePath: string): Promise<boolean> {
+  try {
+    const stats = await lstat(filePath);
+    if (!stats.isFile()) return false;
+    if (process.platform !== "win32") {
+      return (stats.mode & 0o111) !== 0;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveTypeScriptExecutable(sessionWorkspaceRoot: string): Promise<string | null> {
+  const candidates = [
+    path.join(sessionWorkspaceRoot, "node_modules", ".bin", binName("tsc")),
+    path.join(sessionWorkspaceRoot, "node_modules", "typescript", "bin", "tsc"),
+    path.join(sessionWorkspaceRoot, "node_modules", "typescript", "bin", "tsc.js"),
+  ];
+
+  for (const candidate of candidates) {
+    if (await executableExists(candidate)) return candidate;
+  }
+  return null;
+}
+
 async function assertValidPackageJson(packageJsonPath: string, label: string): Promise<void> {
   let raw: string;
   try {
@@ -109,12 +135,11 @@ function binName(name: string): string {
 }
 
 export async function hasRequiredRootDependencies(sessionWorkspaceRoot: string): Promise<boolean> {
-  const required = [
-    path.join(sessionWorkspaceRoot, "node_modules", "typescript", "package.json"),
-    path.join(sessionWorkspaceRoot, "node_modules", ".bin", binName("tsc")),
-  ];
-  const checks = await Promise.all(required.map((entry) => pathExists(entry)));
-  return checks.every(Boolean);
+  const packageJson = path.join(sessionWorkspaceRoot, "node_modules", "typescript", "package.json");
+  if (!(await pathExists(packageJson))) return false;
+
+  const executable = await resolveTypeScriptExecutable(sessionWorkspaceRoot);
+  return executable !== null;
 }
 
 export async function hasRequiredFrontendDependencies(frontendRoot: string): Promise<boolean> {
@@ -156,8 +181,10 @@ export async function ensureSessionDependencies(
     if (!(await hasRequiredRootDependencies(sessionWorkspaceRoot))) {
       await installDependencies(sessionWorkspaceRoot);
       if (!(await hasRequiredRootDependencies(sessionWorkspaceRoot))) {
+        const typescriptPackage = path.join(sessionWorkspaceRoot, "node_modules", "typescript", "package.json");
+        const tscExecutable = await resolveTypeScriptExecutable(sessionWorkspaceRoot);
         throw new Error(
-          `Root dependency installation completed, but required TypeScript binaries are still missing in ${sessionWorkspaceRoot}.`,
+          `Root dependency installation completed, but required TypeScript dependencies are missing. installDirectory=${sessionWorkspaceRoot}; package=${rootPackagePath}; typescriptPackage=${await pathExists(typescriptPackage) ? "present" : "missing"}; tscExecutable=${tscExecutable ?? "missing"}.`,
         );
       }
     }
@@ -183,6 +210,7 @@ async function resolveNpmCliPath(): Promise<string | null> {
     process.env.npm_execpath,
     path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
     path.resolve(path.dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js"),
+    path.resolve(path.dirname(process.execPath), "../../lib/node_modules/npm/bin/npm-cli.js"),
   ].filter((candidate): candidate is string => Boolean(candidate));
 
   for (const candidate of candidates) {
@@ -198,6 +226,11 @@ async function executeDependencyInstall(cwd: string): Promise<void> {
   const npmCli = await resolveNpmCliPath();
   const command = npmCli ? process.execPath : (process.platform === "win32" ? "npm.cmd" : "npm");
   const args = npmCli ? [npmCli, "install", "--no-audit", "--no-fund"] : ["install", "--no-audit", "--no-fund"];
+  const packageJsonPath = path.join(cwd, "package.json");
+
+  console.log(
+    `[DependencySetup] install directory=${cwd}; package=${packageJsonPath}; npm=${npmCli ?? command}`,
+  );
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {
