@@ -235,6 +235,11 @@ async function executeDependencyInstall(cwd: string): Promise<void> {
   );
 
   await new Promise<void>((resolve, reject) => {
+    const startedAt = Date.now();
+    let settled = false;
+    let timedOut = false;
+    let output = "";
+
     const child = spawn(command, args, {
       cwd,
       shell: !npmCli && process.platform === "win32",
@@ -243,20 +248,50 @@ async function executeDependencyInstall(cwd: string): Promise<void> {
         ...process.env,
         NODE_ENV: "development",
         npm_config_production: "false",
-        npm_config_omit: "dev,optional=false",
+        npm_config_omit: "optional",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
-    let output = "";
+
+    console.log(
+      `[DependencySetup] started pid=${child.pid ?? "unknown"} directory=${cwd}`,
+    );
+
     const append = (chunk: Buffer) => {
       output = `${output}${chunk.toString("utf8")}`.slice(-8000);
+      const line = chunk.toString("utf8").trim();
+      if (line) console.log(`[DependencySetup] output=${line.slice(0, 500)}`);
     };
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
+
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => {
+        if (!settled) child.kill("SIGKILL");
+      }, 5_000).unref();
+    }, 180_000);
+
     child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
       reject(new Error(`Session dependency installation failed to start in ${cwd}: ${error.message}`));
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      const durationMs = Date.now() - startedAt;
+      console.log(
+        `[DependencySetup] closed pid=${child.pid ?? "unknown"} directory=${cwd} exit=${code ?? "unknown"} signal=${signal ?? "none"} duration=${durationMs}ms`,
+      );
+      if (timedOut) {
+        reject(new Error(`Session dependency installation timed out after 180 seconds in ${cwd}`));
+        return;
+      }
       if (code === 0) {
         resolve();
       } else {

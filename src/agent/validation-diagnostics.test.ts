@@ -38,3 +38,20 @@ test("captures process startup errors", async () => {
   assert.equal(result.exitCode, null);
   assert.match(result.error ?? "", /Process startup error|ENOENT|not found/i);
 });
+
+test("hanging validation process reaches timed_out status", async () => {
+  const check: ValidationCheck = {
+    id: "hanging-process-test",
+    name: "Hanging Process",
+    command: process.execPath,
+    args: ["-e", "setInterval(() => {}, 1000)"],
+    cwd: process.cwd(),
+    timeoutMs: 100,
+    stage: "fast",
+  };
+
+  const result = await executeCheck(check);
+  assert.equal(result.status, "timed_out");
+  assert.equal(result.exitCode, null);
+  assert.match(result.error ?? "", /timed out/);
+});
