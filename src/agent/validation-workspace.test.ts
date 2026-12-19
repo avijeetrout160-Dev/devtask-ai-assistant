@@ -63,6 +63,24 @@ test("cancelValidationProcess reports a missing running process safely", () => {
   assert.equal(cancelValidationProcess("missing-job"), false);
 });
 
+test("root dependency setup rejects missing TypeScript and tsc", async () => {
+  const workspace = await mkdtemp(path.join(os.tmpdir(), "devtask-dependencies-"));
+  try {
+    await mkdir(path.join(workspace, "frontend"), { recursive: true });
+    await writeFile(path.join(workspace, "package.json"), '{"name":"demo","devDependencies":{"typescript":"^5"}}', "utf8");
+    await writeFile(path.join(workspace, "frontend", "package.json"), '{"name":"demo-frontend"}', "utf8");
+    await seedInstalledDeps(workspace);
+
+    await rm(path.join(workspace, "node_modules", "typescript"), { recursive: true, force: true });
+    await assert.rejects(
+      ensureSessionDependencies(workspace, async () => {}),
+      /required TypeScript binaries are still missing/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("session dependency setup fails clearly when template package.json is missing", async () => {
   const workspace = await mkdtemp(path.join(os.tmpdir(), "devtask-dependencies-"));
   try {

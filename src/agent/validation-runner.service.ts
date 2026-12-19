@@ -196,14 +196,8 @@ async function resolveNpmCliPath(): Promise<string | null> {
 
 async function executeDependencyInstall(cwd: string): Promise<void> {
   const npmCli = await resolveNpmCliPath();
-  const command = npmCli
-    ? process.execPath
-    : process.platform === "win32"
-      ? "npm.cmd"
-      : "npm";
-  const args = npmCli
-    ? [npmCli, "install", "--no-audit", "--no-fund"]
-    : ["install", "--no-audit", "--no-fund"];
+  const command = npmCli ? process.execPath : (process.platform === "win32" ? "npm.cmd" : "npm");
+  const args = npmCli ? [npmCli, "install", "--no-audit", "--no-fund"] : ["install", "--no-audit", "--no-fund"];
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {

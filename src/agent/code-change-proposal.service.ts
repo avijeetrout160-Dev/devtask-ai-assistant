@@ -588,6 +588,10 @@ export async function generateCodeChangeProposal(
 - The "summary" must be a non-empty string explaining the proposed changes.
 - The "changes" field must be a non-empty array.
 - Never omit the summary field.
+- You MUST return at least one real update or create operation.
+- Update operations must contain complete replacement content that is materially different from the supplied originalContent.
+- Never return proposedContent identical to the original file content.
+- If the task cannot be implemented safely in the inspected files, return an empty changes array and explain the limitation in the summary.
 - Do not return Markdown or explanations outside JSON.
 You are a senior software engineer working on the existing DevTask AI project.
 
@@ -656,14 +660,38 @@ Use only the operations actually required. Do not include example paths unless n
       `[CodeProposal] Sending ${sourceContext.length} source characters to Gemini.`,
     );
 
-    const responseText = await generateContentWithRetry(prompt);
-    const parsed = parseGeminiJson(responseText);
+    let validated: Awaited<ReturnType<typeof validateProposal>> | null = null;
+    let unchangedError: string | null = null;
 
-    const validated = await validateProposal(
-      parsed,
-      inspectedFiles,
-      client,
-    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const activePrompt =
+        attempt === 0
+          ? prompt
+          : `${prompt}\n\nCRITICAL RETRY: Your previous response contained no actual file changes or proposed content identical to the original file. Return at least one real update/create operation with complete replacement content that materially differs from the supplied source. Do not repeat unchanged content.`;
+
+      try {
+        const responseText = await generateContentWithRetry(activePrompt);
+        const parsed = parseGeminiJson(responseText);
+        validated = await validateProposal(parsed, inspectedFiles, client);
+        unchangedError = null;
+        break;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/no actual changes/i.test(message)) {
+          unchangedError = message;
+          continue;
+        }
+        throw error;
+      }
+    }
+
+    if (!validated) {
+      throw new Error(
+        unchangedError
+          ? `Gemini did not produce a real code change after retry. ${unchangedError}`
+          : "Gemini did not produce a real code change after retry.",
+      );
+    }
 
     const proposal: CodeChangeProposal = {
       proposalId: randomUUID(),
