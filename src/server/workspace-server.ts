@@ -17,6 +17,21 @@ const projectRoot = process.env.DEMO_WORKSPACE_ROOT
   ? path.resolve(process.env.DEMO_WORKSPACE_ROOT)
   : path.resolve(path.dirname(currentFile), "../..");
 
+async function verifyWorkspaceTemplate(): Promise<void> {
+  for (const requiredDirectory of ["src", "frontend"]) {
+    try {
+      const stats = await lstat(path.join(projectRoot, requiredDirectory));
+      if (!stats.isDirectory()) {
+        throw new Error(`Required workspace path is not a directory: ${requiredDirectory}`);
+      }
+    } catch (error) {
+      throw new Error(
+        `Workspace initialization incomplete: missing ${requiredDirectory}/ (${error instanceof Error ? error.message : "unknown error"})`,
+      );
+    }
+  }
+}
+
 const server = new McpServer({
   name: "devtask-workspace-server",
   version: "1.0.0",
@@ -284,4 +299,12 @@ server.registerTool(
 console.error("DevTask AI Workspace MCP Server starting...");
 console.error(`Workspace root: ${projectRoot}`);
 
-serveStdio(() => server);
+void verifyWorkspaceTemplate()
+  .then(() => serveStdio(() => server))
+  .catch((error) => {
+    console.error(
+      "Workspace MCP startup failed:",
+      error instanceof Error ? error.message : String(error),
+    );
+    process.exitCode = 1;
+  });

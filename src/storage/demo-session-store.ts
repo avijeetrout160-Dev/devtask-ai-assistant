@@ -1,6 +1,7 @@
-import { mkdir, readdir, rename, rm, writeFile, readFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, writeFile, readFile, cp, lstat } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export interface DemoSessionState {
   id: string;
@@ -64,6 +65,29 @@ export class FileDemoSessionStore implements DemoSessionStore {
     private readonly ttlMs = 24 * 60 * 60 * 1000,
   ) {}
 
+  private async seedWorkspace(workspace: string): Promise<void> {
+    const workspaceTemplate =
+      process.env.DEMO_TEMPLATE_ROOT ??
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-template");
+
+    const requiredPaths = [
+      path.join(workspaceTemplate, "src"),
+      path.join(workspaceTemplate, "frontend"),
+      path.join(workspaceTemplate, "package.json"),
+    ];
+
+    for (const requiredPath of requiredPaths) {
+      try {
+        await lstat(requiredPath);
+      } catch {
+        throw new Error(`Demo workspace template is missing: ${requiredPath}`);
+      }
+    }
+
+    await mkdir(workspace, { recursive: true });
+    await cp(workspaceTemplate, workspace, { recursive: true });
+  }
+
   private sessionPath(sessionId: string): string {
     return path.join(this.rootDirectory, "sessions", `${sessionId}.json`);
   }
@@ -92,15 +116,18 @@ export class FileDemoSessionStore implements DemoSessionStore {
 
   async ensure(sessionId: string): Promise<DemoSessionState> {
     await mkdir(path.dirname(this.sessionPath(sessionId)), { recursive: true });
-    await mkdir(this.workspacePath(sessionId), { recursive: true });
+    const workspace = this.workspacePath(sessionId);
+    await mkdir(workspace, { recursive: true });
     return withLock(sessionId, async () => {
       const existing = await this.getUnlocked(sessionId);
       if (existing) {
+        await this.ensureRequiredWorkspaceFiles(workspace);
         this.touchUnlocked(existing);
         await this.writeUnlocked(existing);
         return existing;
       }
       const state = this.createState(sessionId);
+      await this.seedWorkspace(workspace);
       await this.writeUnlocked(state);
       return state;
     });
@@ -199,6 +226,22 @@ export class FileDemoSessionStore implements DemoSessionStore {
       }
     }
     return removed;
+  }
+
+  private async ensureRequiredWorkspaceFiles(workspace: string): Promise<void> {
+    const workspaceTemplate =
+      process.env.DEMO_TEMPLATE_ROOT ??
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../demo-template");
+
+    for (const relativePath of ["src", "frontend", "package.json", "tsconfig.json"]) {
+      const sourcePath = path.join(workspaceTemplate, relativePath);
+      const targetPath = path.join(workspace, relativePath);
+      try {
+        await lstat(targetPath);
+      } catch {
+        await cp(sourcePath, targetPath, { recursive: true });
+      }
+    }
   }
 
   private async getUnlocked(sessionId: string): Promise<DemoSessionState | null> {

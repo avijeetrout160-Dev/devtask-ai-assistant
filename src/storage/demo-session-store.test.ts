@@ -111,3 +111,19 @@ test("interrupted validation jobs recover as failed with history retained", asyn
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("new session is seeded with inspectable src and frontend files", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "devtask-store-"));
+  const store = new FileDemoSessionStore(root, 60_000);
+
+  try {
+    const state = await store.ensure("template-session");
+    const workspace = await store.getWorkspacePath(state.id);
+
+    assert.equal(await readFile(path.join(workspace, "src", "index.ts"), "utf8").then(() => true).catch(() => false), true);
+    assert.equal(await readFile(path.join(workspace, "frontend", "src", "app.ts"), "utf8").then(() => true).catch(() => false), true);
+    assert.equal(await readFile(path.join(workspace, "package.json"), "utf8").then(() => true).catch(() => false), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

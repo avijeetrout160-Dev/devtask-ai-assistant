@@ -1,0 +1,12 @@
+{
+  "name": "devtask-demo-frontend",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "build": "echo \"Demo frontend build placeholder\""
+  },
+  "devDependencies": {
+    "typescript": "^5"
+  }
+}

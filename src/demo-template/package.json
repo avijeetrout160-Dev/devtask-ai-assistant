@@ -1,0 +1,10 @@
+{
+  "name": "devtask-demo-workspace",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5"
+  }
+}
