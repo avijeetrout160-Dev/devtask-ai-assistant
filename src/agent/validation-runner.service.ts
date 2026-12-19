@@ -225,13 +225,16 @@ async function resolveNpmCliPath(): Promise<string | null> {
 async function executeDependencyInstall(cwd: string): Promise<void> {
   const npmCli = await resolveNpmCliPath();
   const command = npmCli ? process.execPath : (process.platform === "win32" ? "npm.cmd" : "npm");
-  const args = npmCli
-    ? [npmCli, "install", "--include=dev", "--no-audit", "--no-fund"]
-    : ["install", "--include=dev", "--no-audit", "--no-fund"];
   const packageJsonPath = path.join(cwd, "package.json");
+  const lockfilePath = path.join(cwd, "package-lock.json");
+  const hasLockfile = await pathExists(lockfilePath);
+  const npmSubcommand = hasLockfile ? "ci" : "install";
+  const args = npmCli
+    ? [npmCli, npmSubcommand, "--include=dev", "--no-audit", "--no-fund"]
+    : [npmSubcommand, "--include=dev", "--no-audit", "--no-fund"];
 
   console.log(
-    `[DependencySetup] install directory=${cwd}; package=${packageJsonPath}; npm=${npmCli ?? command}; NODE_ENV=${process.env.NODE_ENV ?? "(unset)"}; npm_config_production=${process.env.npm_config_production ?? "(unset)"}; npm_config_omit=${process.env.npm_config_omit ?? "(unset)"}`,
+    `[DependencySetup] install directory=${cwd}; package=${packageJsonPath}; lockfile=${hasLockfile ? "present" : "missing"}; command=${npmSubcommand}; npm=${npmCli ?? command}; NODE_ENV=${process.env.NODE_ENV ?? "(unset)"}; npm_config_production=${process.env.npm_config_production ?? "(unset)"}; npm_config_omit=${process.env.npm_config_omit ?? "(unset)"}`,
   );
 
   await new Promise<void>((resolve, reject) => {

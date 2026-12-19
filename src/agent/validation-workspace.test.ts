@@ -250,3 +250,14 @@ test("dependency installation failure rejects clearly and cleans up the lock map
     await rm(workspace, { recursive: true, force: true });
   }
 });
+
+test("frontend template has a package lockfile for deterministic npm ci", async () => {
+  const lockfilePath = path.resolve(
+    "src",
+    "demo-template",
+    "frontend",
+    "package-lock.json",
+  );
+  const lockfile = await readFile(lockfilePath, "utf8").then(() => true).catch(() => false);
+  assert.equal(lockfile, true);
+});
