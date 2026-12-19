@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { lstat, readFile } from "node:fs/promises";
 
 const currentDirectory = path.dirname(fileURLToPath(import.meta.url));
 
@@ -61,12 +62,177 @@ type ValidationCallback = (result: ValidationResult) => void;
 export type ValidationCancellation = () => void;
 const activeValidationProcesses = new Map<string, ValidationCancellation>();
 
+const dependencySetupLocks = new Map<string, Promise<void>>();
+
 export function cancelValidationProcess(jobId: string): boolean {
   const cancellation = activeValidationProcesses.get(jobId);
   if (!cancellation) return false;
   cancellation();
   activeValidationProcesses.delete(jobId);
   return true;
+}
+
+export function hasDependencySetupLock(sessionWorkspaceRoot: string): boolean {
+  return dependencySetupLocks.has(sessionWorkspaceRoot);
+}
+
+async function pathExists(filePath: string): Promise<boolean> {
+  try {
+    await lstat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function assertValidPackageJson(packageJsonPath: string, label: string): Promise<void> {
+  let raw: string;
+  try {
+    raw = await readFile(packageJsonPath, "utf8");
+  } catch {
+    throw new Error(`Missing ${label} package.json in session workspace: ${packageJsonPath}`);
+  }
+
+  if (!raw.trim()) {
+    throw new Error(`Empty ${label} package.json in session workspace: ${packageJsonPath}`);
+  }
+
+  try {
+    JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid ${label} package.json in session workspace: ${packageJsonPath}`);
+  }
+}
+
+function binName(name: string): string {
+  return process.platform === "win32" ? `${name}.cmd` : name;
+}
+
+export async function hasRequiredRootDependencies(sessionWorkspaceRoot: string): Promise<boolean> {
+  const required = [
+    path.join(sessionWorkspaceRoot, "node_modules", "typescript", "package.json"),
+    path.join(sessionWorkspaceRoot, "node_modules", ".bin", binName("tsc")),
+  ];
+  const checks = await Promise.all(required.map((entry) => pathExists(entry)));
+  return checks.every(Boolean);
+}
+
+export async function hasRequiredFrontendDependencies(frontendRoot: string): Promise<boolean> {
+  const required = [
+    path.join(frontendRoot, "node_modules", "next", "package.json"),
+    path.join(frontendRoot, "node_modules", "react", "package.json"),
+    path.join(frontendRoot, "node_modules", "react-dom", "package.json"),
+    path.join(frontendRoot, "node_modules", "typescript", "package.json"),
+    path.join(frontendRoot, "node_modules", "eslint", "package.json"),
+    path.join(frontendRoot, "node_modules", ".bin", binName("eslint")),
+    path.join(frontendRoot, "node_modules", ".bin", binName("tsc")),
+    path.join(frontendRoot, "node_modules", ".bin", binName("next")),
+  ];
+  const checks = await Promise.all(required.map((entry) => pathExists(entry)));
+  return checks.every(Boolean);
+}
+
+export async function ensureSessionDependencies(
+  sessionWorkspaceRoot: string,
+  installDependencies: (cwd: string) => Promise<void> = executeDependencyInstall,
+): Promise<void> {
+  const previous = dependencySetupLocks.get(sessionWorkspaceRoot) ?? Promise.resolve();
+  let release: () => void = () => {};
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  dependencySetupLocks.set(sessionWorkspaceRoot, tail);
+  await previous;
+
+  try {
+    const rootPackagePath = path.join(sessionWorkspaceRoot, "package.json");
+    const frontendRoot = path.join(sessionWorkspaceRoot, "frontend");
+    const frontendPackagePath = path.join(frontendRoot, "package.json");
+
+    await assertValidPackageJson(rootPackagePath, "root");
+    await assertValidPackageJson(frontendPackagePath, "frontend");
+
+    if (!(await hasRequiredRootDependencies(sessionWorkspaceRoot))) {
+      await installDependencies(sessionWorkspaceRoot);
+      if (!(await hasRequiredRootDependencies(sessionWorkspaceRoot))) {
+        throw new Error(
+          `Root dependency installation completed, but required TypeScript binaries are still missing in ${sessionWorkspaceRoot}.`,
+        );
+      }
+    }
+
+    if (!(await hasRequiredFrontendDependencies(frontendRoot))) {
+      await installDependencies(frontendRoot);
+      if (!(await hasRequiredFrontendDependencies(frontendRoot))) {
+        throw new Error(
+          `Frontend dependency installation completed, but required dependencies (next, react, react-dom, typescript, eslint) are still missing in ${frontendRoot}.`,
+        );
+      }
+    }
+  } finally {
+    release();
+    if (dependencySetupLocks.get(sessionWorkspaceRoot) === tail) {
+      dependencySetupLocks.delete(sessionWorkspaceRoot);
+    }
+  }
+}
+
+async function resolveNpmCliPath(): Promise<string | null> {
+  const candidates = [
+    process.env.npm_execpath,
+    path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
+    path.resolve(path.dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js"),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+
+  for (const candidate of candidates) {
+    if (/\.(js|cjs|mjs)$/i.test(candidate) && (await pathExists(candidate))) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+async function executeDependencyInstall(cwd: string): Promise<void> {
+  const npmCli = await resolveNpmCliPath();
+  const command = npmCli
+    ? process.execPath
+    : process.platform === "win32"
+      ? "npm.cmd"
+      : "npm";
+  const args = npmCli
+    ? [npmCli, "install", "--no-audit", "--no-fund"]
+    : ["install", "--no-audit", "--no-fund"];
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd,
+      shell: !npmCli && process.platform === "win32",
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    const append = (chunk: Buffer) => {
+      output = `${output}${chunk.toString("utf8")}`.slice(-8000);
+    };
+    child.stdout?.on("data", append);
+    child.stderr?.on("data", append);
+    child.on("error", (error) => {
+      reject(new Error(`Session dependency installation failed to start in ${cwd}: ${error.message}`));
+    });
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `Session dependency installation failed in ${cwd} (exit ${code ?? "unknown"})${output.trim() ? `: ${output.trim()}` : ""}`,
+          ),
+        );
+      }
+    });
+  });
 }
 
 const VALIDATION_CHECKS: ValidationCheck[] = [
@@ -350,6 +516,7 @@ export async function runValidationSuite(
   if (!sessionWorkspaceRoot) {
     throw new Error("A session workspace is required for validation.");
   }
+  await ensureSessionDependencies(sessionWorkspaceRoot);
   const sessionChecks = buildSessionValidationChecks(sessionWorkspaceRoot);
   const startedAt = new Date();
   const startTime = Date.now();
